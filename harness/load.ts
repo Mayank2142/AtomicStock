@@ -96,7 +96,7 @@ function http(base: string, path: string, job?: Job, attempt = 'warm'): Promise<
     };
     const req = request(new URL(path, base), {
       method: job ? 'POST' : 'GET', agent,
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(job ? 15_000 : 45_000),
       headers: job ? {
         'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(job.body),
         'Idempotency-Key': job.key, 'X-AtomicStock-Attempt': attempt,
@@ -257,11 +257,15 @@ try {
   await mkdir(journal, { recursive: true });
   await writeFile(join(journal, 'requests.ndjson'), jobs.map((job) => JSON.stringify(job)).join('\n') + '\n');
   if (exact) {
-    await Promise.all(Array.from({ length: concurrency }, async () => {
-      // Warm the client-to-proxy sockets without sending health traffic to the app replicas.
-      const warmed = await http(base, '/_connection_warmup');
-      assert.equal(warmed.status, 404);
-    }));
+    try {
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        // Docker can take longer to establish the connections than to reuse them for checkout.
+        const warmed = await http(base, '/_connection_warmup');
+        assert.equal(warmed.status, 404);
+      }));
+    } catch (error) {
+      throw new Error(`Could not warm all ${concurrency} proxy connections before the burst`, { cause: error });
+    }
   }
   const crash = chaos ? await preparePaidCrash(stack, base, appPool, paymentPool, true) : undefined;
 
@@ -296,6 +300,10 @@ try {
         // The client write can finish before NGINX receives the request across Docker's port forward.
         await setTimeout(150);
         assert(metrics.inFlight > 0, 'The original burst must still be active before killing app-1');
+        const { rows: [target] } = await appPool.query<{ status: string }>(
+          'SELECT status FROM orders WHERE id = $1', [crash.orderId],
+        );
+        assert.equal(target?.status, 'PAYMENT_PENDING', 'App-1 must be killed before shipping the paid order');
         await stack.compose('kill', '-s', 'SIGKILL', 'app-1');
         kill = { killedAt: performance.now(), inFlightAtKill: metrics.inFlight };
         assert(kill.inFlightAtKill > 0, 'app-1 must exit while the original burst is still in flight');

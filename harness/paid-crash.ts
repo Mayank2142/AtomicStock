@@ -15,7 +15,9 @@ export async function until<T>(read: () => Promise<T | undefined>, budget: numbe
   throw new Error(`Timed out waiting for ${task}`);
 }
 
-export function postCart(base: string, route: 'checkout' | 'reservations', id: string, skuId: string, target?: string) {
+export function postCart(
+  base: string, route: 'checkout' | 'reservations', id: string, skuId: string, target?: string, timeoutMs = 12_000,
+) {
   return fetch(`${base}/${route}`, {
     method: 'POST',
     headers: {
@@ -23,7 +25,7 @@ export function postCart(base: string, route: 'checkout' | 'reservations', id: s
       ...(target ? { 'X-AtomicStock-Harness-Target': target } : {}),
     },
     body: JSON.stringify({ cart: { lines: [{ skuId, qty: 1 }], destination: { lat: 13, lon: 77 } } }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
@@ -53,7 +55,7 @@ export async function preparePaidCrash(
   }
 
   const key = 'after-debit-kill';
-  const original = postCart(base, 'checkout', key, target, 'app-1').then(async (reply) => {
+  const original = postCart(base, 'checkout', key, target, 'app-1', 25_000).then(async (reply) => {
     await reply.text();
     return reply.status;
   }).catch(() => undefined);

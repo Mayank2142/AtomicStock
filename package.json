@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -16,7 +18,7 @@
     "harness:allocation": "node dist/harness/allocation.js",
     "harness:load": "node dist/harness/load.js",
     "harness:all": "node dist/harness/all.js",
-    "test": "vitest run"
+    "test": "vitest run --dir test"
   },
   "dependencies": {
     "fastify": "^5.0.0",
@@ -26,6 +28,7 @@
     "@types/node": "^22.0.0",
     "@types/pg": "^8.0.0",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   }
 }

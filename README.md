@@ -1,55 +1,69 @@
 # AtomicStock
 
-AtomicStock reserves inventory across warehouses and stores, checks out through a durable payment workflow, and explains why each order ships from its chosen locations. Two application replicas share PostgreSQL, so stock and checkout decisions survive the loss of either replica.
+AtomicStock is a fashion storefront backed by a two-replica inventory and checkout engine. It holds stock across warehouses and stores, recovers interrupted payments, and explains why each order ships from its chosen locations.
+
+![AtomicStock storefront with the Everyday Edit campaign and product previews](docs/screenshots/storefront.webp)
+
+## Why build AtomicStock?
+
+During a flash sale, multiple shoppers can compete for the same last unit while one checkout rides through a payment timeout. The retailer still needs accurate stock, a clear answer for each order, and as few shipments as possible. AtomicStock makes those guarantees visible through a shopping bag, a reservation timer, and order tracking. The harness tests the same engine with scarce stock, duplicate requests, and the abrupt loss of one app replica.
 
 ## Quick start
 
-Open the [AtomicStock storefront](http://127.0.0.1:8080/) after seeding the catalog. Browse the collection, open a product preview, and add an item to your bag. You can check out immediately or hold your bag for five minutes. **Track order** shows payment status, allocated shipments, and the fulfilment distance. The payment provider is a local mock.
-
-Use Docker with Compose v2 and Node.js 22. Docker runs the service stack. Node and npm run the tests and benchmark harness on your machine.
+Use Docker with Compose v2. Node.js 22.12 or later in the 22 LTS line and npm are needed on the host if you run the tests or benchmark harness. Clone the private repository with your GitHub account, then run one Compose command to migrate the databases and seed the catalog.
 
 ```bash
 git clone https://github.com/Mayank2142/AtomicStock.git
 cd AtomicStock
 docker compose up --build -d --wait
-docker compose exec -T app-1 npm run db:seed -- --seed=101
-curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-The seed creates **5 warehouses, 200 stores, 50 SKUs, and 1,200 physical units**. Seed 101 has 1,106 sellable units after safety stock. Repeating the same seed preserves existing transactions. The API and database bind to loopback. Set `ATOMICSTOCK_HTTP_PORT` or `ATOMICSTOCK_DB_PORT` before starting Compose to change the default ports of 8080 or 54329.
+Open the [AtomicStock storefront](http://127.0.0.1:8080/). Add a product, hold the bag for five minutes, and check out. **Track order** shows payment status, allocated shipments, and fulfilment distance. The local payment mock simulates charges, declines, and timeouts. For a deterministic confirmation demo, append the `docker/payment-success.compose.yaml` overlay as shown in the API walkthrough below.
 
-Use `docker compose down` to stop the stack and keep its data. For a disposable development stack, `docker compose down --volumes` deletes both databases in that Compose project so you can start with a different seed.
+The default seed creates **5 warehouses, 200 stores, 50 SKUs, and 1,200 physical units** with **1,106 sellable** after safety stock. The seed service runs before either replica starts and preserves live stock and orders on restarts. Set `ATOMICSTOCK_SEED` before starting a new Compose project for a different dataset.
+
+`GET /readyz` checks service readiness and `GET /catalog` lists the seeded stock. The API and database bind to loopback on ports 8080 and 54329. Set `ATOMICSTOCK_HTTP_PORT` and `ATOMICSTOCK_DB_PORT` to override them. `docker compose down` stops services and keeps their data. For a disposable stack, `docker compose down --volumes` also removes its databases.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Browser["Retail storefront · browser"] <--> Proxy["NGINX · :8080"]
+    Browser["Retail storefront"] -->|"Same-origin HTML, assets and API"| Proxy["NGINX · :8080"]
     Client["API client or test harness"] --> Proxy
-    Proxy --> App1["Fastify replica 1"]
-    Proxy --> App2["Fastify replica 2"]
-    App1 --> Stock[("atomicstock · orders and stock")]
-    App2 --> Stock
-    App1 --> Pay["Internal payment mock"]
-    App2 --> Pay
-    Pay --> Ledger[("atomicstock_payment · debit and refund ledger")]
+    Browser -.-> Firebase["Firebase Authentication (optional)"]
+    Browser -.-> Maps["Google Maps (optional)"]
+    subgraph Runtime["Docker Compose"]
+        Proxy --> App1["Fastify replica 1 · API and workers"]
+        Proxy --> App2["Fastify replica 2 · API and workers"]
+        Init["Migrate → Seed"] --> Stock
+        App1 --> Stock[("PostgreSQL · stock, holds, orders and replays")]
+        App2 --> Stock
+        App1 --> Pay["Internal payment simulator"]
+        App2 --> Pay
+        Pay --> Ledger[("PostgreSQL · separate payment ledger")]
+    end
 ```
 
-Both replicas serve the same HTTP routes and run a reservation reaper and checkout recovery worker. PostgreSQL provides durable state and coordinates competing writers. NGINX refreshes replica addresses through Docker DNS and forwards only the public app routes. It leaves write retries to the client. The app and payment mock use separate databases on the same PostgreSQL server.
+Both replicas serve the same routes and run a reservation reaper and checkout recovery worker. Short PostgreSQL transactions serialize competing writes on affected stock rows. Payment calls happen outside those transactions. The simulator keeps a separate ledger on the same PostgreSQL server so the harness can reconcile it independently. NGINX discovers the replicas through Docker DNS and leaves write retries to the client.
+
+### Tech stack
 
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
-| Storefront | HTML, CSS, browser JavaScript, WebP | Responsive catalog, 3D perspective motion, reservations, shopping bag, and order tracking |
+| Storefront | HTML, CSS, browser JavaScript, WebP | Responsive catalog, product motion, shopping bag, reservations, and order tracking |
 | Runtime | Node.js 22, TypeScript, Fastify 5 | HTTP API, allocation, and background workers |
 | Persistence | PostgreSQL 16 with `pg` | Stock, reservations, saga state, response replay, and a separate payment ledger |
 | Routing and deployment | NGINX, Docker Compose | Load balancing, migrations, and an isolated local stack |
+| Optional storefront services | Firebase Authentication, Google Maps JavaScript API | Google and email sign-in, map pins, and address search when configured |
 | Verification | Vitest, GitHub Actions, TypeScript harness | Real-PostgreSQL integration tests, allocation oracle, load generation, and crash recovery |
 
 See [docs/design.md](docs/design.md) for the data model, saga diagram, and transaction boundaries.
 
 ### Storefront
 
-NGINX serves the frontend from `web/` and routes API requests on the same origin. Product photos and names present the seeded SKUs as 12 fashion styles. Prices and sellable quantities come from `/catalog`. The hero, catalog cards, and product preview use layered CSS perspective. The lookbook adds three animated scenes with playback and scene controls. The site respects reduced-motion preferences, and the dialogs support keyboard navigation.
+The storefront presents the seeded SKUs as 12 photographed fashion styles. Search, filter, and sort the live catalog in rupees. The campaign's moving product cards open the same previews and bag actions as the collection. A three-scene lookbook has playback controls. Small screens get a swipeable product row, and the site respects reduced-motion preferences and keyboard navigation.
+
+![AtomicStock catalog with product photos, category filters and Indian rupee prices](docs/screenshots/catalog.webp)
 
 The bag keeps its items, delivery pin, hold, and last checkout in browser session storage. Use **Deliver to → Change** to choose a destination. The shop starts with a Bengaluru demo destination and sends the selected coordinates when it creates a new hold or checkout. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
 
@@ -157,7 +171,7 @@ The payment mock produces successes, declines, and timeouts. For a deterministic
 | `402 PAYMENT_DECLINED` or `503 FAILED_VOIDED` | The order failed and its stock was released. A new checkout needs a new key. |
 | `409 OUT_OF_STOCK`, `RESERVATION_EXPIRED`, or `RESERVATION_UNAVAILABLE` | Start a new attempt when stock or a new reservation is available. |
 | `503 INVENTORY_BUSY` | The contention budget was exhausted. Use a new key for a new attempt. |
-| `503 REQUEST_RETRY` or a transport failure | Retry the same request with the same key and body. |
+| `503 REQUEST_RETRY` or a transport failure | Retry the same request with the same key and body. A busy admission can wait up to eight seconds. Once an in-flight key is detected, the server allows up to 40 seconds for its result, including normal lease recovery. |
 | `422 IDEMPOTENCY_CONFLICT` | The key is already bound to a different normalized request. |
 
 Invalid input returns `400` or `422` depending on the validation failure. A missing order returns `404`. An existing order without a finalized allocation returns `409 ALLOCATION_UNAVAILABLE` on the explanation route.
@@ -179,7 +193,7 @@ With the Compose database running, set `TEST_DATABASE_URL` to run the PostgreSQL
 TEST_DATABASE_URL=postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock npm test
 ```
 
-In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock'` and run `npm.cmd test`. [GitHub Actions](https://github.com/Mayank2142/AtomicStock/actions) runs the build, PostgreSQL tests, and the allocation benchmark on pushes and pull requests.
+In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock'` and run `npm.cmd test`. [GitHub Actions](https://github.com/Mayank2142/AtomicStock/actions) runs the build, PostgreSQL tests, allocator benchmark, and a small separately seeded Compose run. The manual workflow can also run the full acceptance suite.
 
 | Check | Command after `npm run build` |
 | --- | --- |
@@ -211,7 +225,7 @@ docker compose exec -T \
 
 | Check | Result for seed 101 |
 | --- | --- |
-| Tests | 24 passed, including the worked expiry, safety-stock, and W2 examples. |
+| Tests | 33 passed, including the worked expiry, safety-stock, and W2 examples, and a same-key checkout that replayed after waiting beyond eight seconds. |
 | Sustained checkout | 5,000 logical checkouts at a peak of 300 in flight. 500 byte-identical replays. Zero transport failures and 1.93 seconds p95 latency. |
 | Exact concurrency | A 5,500-checkout burst reached 5,370 concurrent requests at NGINX. All logical requests completed and all 500 replays matched after draining same-key retries. |
 | Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
@@ -230,8 +244,15 @@ See [docs/verification.md](docs/verification.md) for run details. The burst veri
 | `harness/` | Fixture generator, mock payment service, load tests, crash tests, and independent checker |
 | `docker/` and `compose.yaml` | PostgreSQL initialization, proxy routing, and test profiles |
 | `test/` | Unit and PostgreSQL-backed integration tests |
-| `docs/` | Design and measured verification |
+| `web/` | Storefront HTML, styles, browser modules, and product imagery |
+| `docs/` | Design, measured verification, and storefront screenshots |
 
 ## Scope and limits
 
-AtomicStock is a local engineering project with a fixed stock dataset, one currency, and a mock payment provider. A sustained provider outage can prolong a checkout hold because the service waits for verified payment or compensation before releasing it. Replay records have no retention job, and an allocation may hit its search cap. Lower split-shipment rates can increase total distance because shipment count is the primary objective. Production follow-on work includes authenticated ingress, real payment integration, replenishment, and hot-SKU contention controls.
+AtomicStock is a local engineering project with fixed stock, INR pricing, and a mock payment provider. A sustained provider outage can prolong a checkout hold because the service waits for verified payment or compensation before releasing it. The search cap can return the best feasible plan found so far, and fewer shipments can increase total distance. Replay records have no retention job. Firebase sign-in manages the storefront session, while the demo inventory APIs accept guests and order lookups by ID.
+
+### What I would build next
+
+1. Add server-side order ownership and inventory API authorization before exposing the service publicly.
+2. Measure a concentrated hot-SKU workload, then compare a per-SKU queue or sharded counters against the current row-lock design.
+3. Add replay retention, replenishment, and operational alerts for long payment reconciliation or persistent allocator cutoffs.
