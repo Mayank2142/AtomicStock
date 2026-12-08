@@ -14,6 +14,15 @@ const app = service(owner, async () => {
   return result.rows[0].ready;
 });
 const workerPool = connect(undefined, 4);
+app.get('/catalog', async () => {
+  const { rows } = await pool.query(`
+    SELECT s.sku_id AS "skuId", s.unit_price AS "unitPrice",
+           coalesce(sum(t.available - least(t.initial, t.safety_stock)), 0)::integer AS sellable
+    FROM skus s LEFT JOIN stock t ON t.sku_id = s.sku_id
+    GROUP BY s.sku_id, s.unit_price ORDER BY s.sku_id
+  `);
+  return { items: rows };
+});
 reservationApi(app, pool);
 const options = {
   owner,

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AtomicStock</title>
+  <link rel="stylesheet" href="/styles.css?v=1">
+  <script defer src="/app.js?v=1"></script>
+</head>
+<body>
+  <header><a href="/">◈ AtomicStock</a><span id="connection">Connecting…</span></header>
+  <main>
+    <div class="intro"><h1>Inventory & checkout</h1><p>Browse live stock, reserve a cart, and follow its shipments.</p></div>
+    <div class="layout">
+      <section aria-labelledby="catalog-heading">
+        <div class="bar"><h2 id="catalog-heading">Catalog</h2><button id="refresh" class="secondary">Refresh stock</button></div>
+        <label class="search">Find a SKU<input id="search" type="search" placeholder="SKU-01"></label>
+        <div id="catalog"></div>
+      </section>
+      <aside>
+        <section><h2>Cart</h2><div id="cart"></div><div class="bar total"><span>Subtotal</span><strong id="total">$0.00</strong></div>
+          <fieldset><legend>Delivery coordinates</legend><label>Latitude<input id="lat" type="number" min="-90" max="90" step="any" value="12.97"></label><label>Longitude<input id="lon" type="number" min="-180" max="180" step="any" value="77.59"></label></fieldset>
+          <div class="actions"><button id="reserve" class="secondary">Reserve for 5 minutes</button><button id="checkout">Check out</button><button id="reset" class="secondary" hidden>Start new cart</button></div>
+          <p id="status" role="status"></p>
+        </section>
+        <section><h2>Track an order</h2><form id="lookup"><label>Order ID<input id="order-id" required placeholder="Order UUID"></label><button class="secondary">Look up order</button></form><div id="order" aria-live="polite"></div></section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

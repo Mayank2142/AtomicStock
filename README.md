@@ -4,6 +4,8 @@ AtomicStock reserves inventory across warehouses and stores, checks out through 
 
 ## Quick start
 
+The storefront at [http://127.0.0.1:8080/](http://127.0.0.1:8080/) lists live inventory, supports reservations and checkout, and shows order status and shipment explanations. Use the seed command below to populate the catalog.
+
 Use Docker with Compose v2 and Node.js 22. Docker runs the service stack. Node and npm run the tests and benchmark harness on your machine.
 
 ```bash
