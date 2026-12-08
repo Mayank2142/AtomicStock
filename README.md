@@ -4,7 +4,7 @@ AtomicStock reserves inventory across warehouses and stores, checks out through 
 
 ## Quick start
 
-The storefront at [http://127.0.0.1:8080/](http://127.0.0.1:8080/) lists live inventory, supports reservations and checkout, and shows order status and shipment explanations. Use the seed command below to populate the catalog.
+Open the [AtomicStock storefront](http://127.0.0.1:8080/) after seeding the catalog. Browse the collection, open a product preview, and add an item to your bag. You can check out immediately or hold your bag for five minutes. **Track order** shows payment status, allocated shipments, and the fulfilment distance. The payment provider is a local mock.
 
 Use Docker with Compose v2 and Node.js 22. Docker runs the service stack. Node and npm run the tests and benchmark harness on your machine.
 
@@ -24,7 +24,8 @@ Use `docker compose down` to stop the stack and keep its data. For a disposable 
 
 ```mermaid
 flowchart LR
-    Client["API client or test harness"] --> Proxy["NGINX · :8080"]
+    Browser["Retail storefront · browser"] <--> Proxy["NGINX · :8080"]
+    Client["API client or test harness"] --> Proxy
     Proxy --> App1["Fastify replica 1"]
     Proxy --> App2["Fastify replica 2"]
     App1 --> Stock[("atomicstock · orders and stock")]
@@ -38,12 +39,19 @@ Both replicas serve the same HTTP routes and run a reservation reaper and checko
 
 | Layer | Technology | Responsibility |
 | --- | --- | --- |
+| Storefront | HTML, CSS, browser JavaScript, WebP | Responsive catalog, 3D perspective motion, reservations, shopping bag, and order tracking |
 | Runtime | Node.js 22, TypeScript, Fastify 5 | HTTP API, allocation, and background workers |
 | Persistence | PostgreSQL 16 with `pg` | Stock, reservations, saga state, response replay, and a separate payment ledger |
 | Routing and deployment | NGINX, Docker Compose | Load balancing, migrations, and an isolated local stack |
 | Verification | Vitest, GitHub Actions, TypeScript harness | Real-PostgreSQL integration tests, allocation oracle, load generation, and crash recovery |
 
 See [docs/design.md](docs/design.md) for the data model, saga diagram, and transaction boundaries.
+
+### Storefront
+
+NGINX serves the frontend from `web/` and routes API requests on the same origin. Product photos and names present the seeded SKUs as four fashion styles. Prices and sellable quantities come from `/catalog`. The hero, catalog cards, and product preview use layered CSS perspective on pointer movement. The site respects reduced-motion preferences, and the product, bag, and order dialogs support keyboard navigation.
+
+The bag keeps its items, hold, and last checkout in browser session storage. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
 
 ## Novelty and design decisions
 

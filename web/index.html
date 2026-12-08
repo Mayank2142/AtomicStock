@@ -3,29 +3,130 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AtomicStock</title>
-  <link rel="stylesheet" href="/styles.css?v=1">
-  <script defer src="/app.js?v=1"></script>
+  <meta name="theme-color" content="#f8f5ef">
+  <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
+  <title>AtomicStock — The Everyday Edit</title>
+  <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=3">
+  <script defer src="/app.js?v=3"></script>
 </head>
 <body>
-  <header><a href="/">◈ AtomicStock</a><span id="connection">Connecting…</span></header>
-  <main>
-    <div class="intro"><h1>Inventory & checkout</h1><p>Browse live stock, reserve a cart, and follow its shipments.</p></div>
-    <div class="layout">
-      <section aria-labelledby="catalog-heading">
-        <div class="bar"><h2 id="catalog-heading">Catalog</h2><button id="refresh" class="secondary">Refresh stock</button></div>
-        <label class="search">Find a SKU<input id="search" type="search" placeholder="SKU-01"></label>
-        <div id="catalog"></div>
-      </section>
-      <aside>
-        <section><h2>Cart</h2><div id="cart"></div><div class="bar total"><span>Subtotal</span><strong id="total">$0.00</strong></div>
-          <fieldset><legend>Delivery coordinates</legend><label>Latitude<input id="lat" type="number" min="-90" max="90" step="any" value="12.97"></label><label>Longitude<input id="lon" type="number" min="-180" max="180" step="any" value="77.59"></label></fieldset>
-          <div class="actions"><button id="reserve" class="secondary">Reserve for 5 minutes</button><button id="checkout">Check out</button><button id="reset" class="secondary" hidden>Start new cart</button></div>
-          <p id="status" role="status"></p>
-        </section>
-        <section><h2>Track an order</h2><form id="lookup"><label>Order ID<input id="order-id" required placeholder="Order UUID"></label><button class="secondary">Look up order</button></form><div id="order" aria-live="polite"></div></section>
-      </aside>
+  <svg class="icon-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3.5 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-up-right" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 7.5h14l1 13H4l1-13Z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5h3.5"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5m-8 4.5L4 7.5m8 4.5v9m-4-15.75 8 4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+  </svg>
+  <a class="skip-link" href="#collection">Skip to products</a>
+  <div class="announcement">
+    <span><span class="signal" aria-hidden="true"></span> <span id="connection">Connecting to live inventory</span></span>
+    <button id="track-top" type="button">Track order <svg class="icon"><use href="#i-up-right"/></svg></button>
+  </div>
+  <header class="site-header">
+    <nav aria-label="Main navigation">
+      <a href="#collection" data-category="all" aria-current="true">Shop</a>
+      <a href="#collection" data-category="outerwear">Outerwear</a>
+      <a href="#collection" data-category="essentials">Essentials</a>
+    </nav>
+    <a class="wordmark" href="/" aria-label="AtomicStock home"><img src="/assets/mark.svg" width="25" height="25" alt="">AtomicStock<span>.</span></a>
+    <div class="header-actions">
+      <button class="icon-button" id="search-open" type="button" aria-label="Search products"><svg class="icon"><use href="#i-search"/></svg></button>
+      <button class="bag-button" id="bag-open" type="button" aria-label="Shopping bag, 0 items"><svg class="icon"><use href="#i-bag"/></svg><span class="bag-label">Bag</span><span id="bag-count">0</span></button>
     </div>
+  </header>
+  <main>
+    <section class="hero-frame" aria-labelledby="hero-heading" data-tilt data-strength="3">
+      <div class="hero-stage">
+        <div class="hero-photo"><img src="/assets/campaign.webp" alt="Model wearing an oat canvas jacket and espresso trousers against a red studio backdrop" fetchpriority="high" width="1500" height="1000"></div>
+        <div class="hero-copy">
+          <p class="eyebrow hero-kicker"><span></span> The everyday edit</p>
+          <h1 id="hero-heading">The everyday<br><em>uniform.</em></h1>
+          <p class="hero-description">Easy layers and quiet staples for wherever the day takes you.</p>
+          <a class="button button-cream" href="#collection">Shop the collection <svg class="icon"><use href="#i-arrow"/></svg></a>
+        </div>
+        <button type="button" id="hero-product" class="hero-product" aria-label="Shop the look: Canvas Chore Jacket" hidden>
+          <span><small>SHOP THE LOOK</small><strong>Canvas Chore Jacket</strong></span>
+          <span class="hero-product-icon"><svg class="icon"><use href="#i-up-right"/></svg></span>
+        </button>
+      </div>
+    </section>
+
+    <div class="service-strip" aria-label="Shopping features">
+      <span><svg class="icon"><use href="#i-box"/></svg> Shop live inventory</span>
+      <span><svg class="icon"><use href="#i-clock"/></svg> Hold your bag for 5 minutes</span>
+      <span><svg class="icon"><use href="#i-check"/></svg> Track your order and shipments</span>
+    </div>
+
+    <section class="collection" id="collection" aria-labelledby="catalog-heading">
+      <div class="collection-heading">
+        <div><p class="eyebrow">The collection</p><h2 id="catalog-heading">Everyday essentials<span>.</span></h2></div>
+        <label class="search-box" for="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" aria-label="Search the collection" placeholder="Search the collection"></label>
+      </div>
+      <div class="collection-controls">
+        <div class="categories" role="group" aria-label="Filter by category">
+          <button type="button" data-filter="all" aria-pressed="true">All essentials</button>
+          <button type="button" data-filter="outerwear" aria-pressed="false">Outerwear</button>
+          <button type="button" data-filter="essentials" aria-pressed="false">Tees</button>
+          <button type="button" data-filter="bottoms" aria-pressed="false">Bottoms</button>
+          <button type="button" data-filter="footwear" aria-pressed="false">Footwear</button>
+        </div>
+        <label class="sort-label">Sort <select id="sort"><option value="featured">Featured</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option></select></label>
+      </div>
+      <div id="catalog" class="product-grid" aria-busy="true"><p class="catalog-message">Loading live inventory…</p></div>
+      <div class="collection-end"><button id="more" class="button button-outline" type="button" hidden>Show more products <svg class="icon"><use href="#i-plus"/></svg></button><p id="product-count" aria-live="polite"></p></div>
+    </section>
   </main>
+  <footer class="site-footer">
+    <a class="wordmark" href="/"><img src="/assets/mark.svg" width="25" height="25" alt="">AtomicStock<span>.</span></a>
+    <div><a href="#collection">Shop the collection</a><button id="track-footer" type="button">Track order <svg class="icon"><use href="#i-up-right"/></svg></button></div>
+    <small>Demo storefront · Payments are simulated</small>
+  </footer>
+
+  <dialog id="product-dialog" class="product-dialog" aria-labelledby="product-title">
+    <button class="close-button icon-button" data-close type="button" aria-label="Close product details"><svg class="icon"><use href="#i-close"/></svg></button>
+    <div id="product-detail" class="product-detail"></div>
+  </dialog>
+
+  <dialog id="bag-dialog" class="drawer" aria-labelledby="bag-title">
+    <div class="drawer-shell">
+      <header class="drawer-header"><div><p class="eyebrow">AtomicStock</p><h2 id="bag-title">Your bag<span>.</span></h2></div><button class="icon-button" data-close type="button" aria-label="Close shopping bag"><svg class="icon"><use href="#i-close"/></svg></button></header>
+      <div class="drawer-content">
+        <div id="cart" class="cart-lines"></div>
+        <p id="hold-timer" class="hold-timer" hidden></p>
+        <details class="delivery"><summary>Delivery location</summary><div>
+          <p>Coordinates help choose the closest fulfilment nodes.</p>
+          <label>Latitude<input id="lat" type="number" min="-90" max="90" step="any" value="12.97" required></label>
+          <label>Longitude<input id="lon" type="number" min="-180" max="180" step="any" value="77.59" required></label>
+        </div></details>
+        <p id="status" class="request-status" role="status" hidden></p>
+      </div>
+      <footer class="drawer-footer">
+        <div class="subtotal"><span>Subtotal</span><strong id="total">$0.00</strong></div>
+        <button id="checkout" class="button button-primary" type="button">Checkout</button>
+        <button id="reserve" class="button button-outline" type="button">Reserve for 5 minutes</button>
+        <button id="reset" class="text-button" type="button" hidden>Start a new bag</button>
+        <p class="demo-note">Demo checkout · No real payment</p>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="order-dialog" class="drawer" aria-labelledby="order-title">
+    <div class="drawer-shell">
+      <header class="drawer-header"><div><p class="eyebrow">AtomicStock</p><h2 id="order-title">Track order<span>.</span></h2></div><button class="icon-button" data-close type="button" aria-label="Close order tracking"><svg class="icon"><use href="#i-close"/></svg></button></header>
+      <div class="drawer-content">
+        <form id="lookup" class="lookup">
+          <label for="order-id">Order ID</label><div><input id="order-id" required placeholder="Enter your order ID" autocomplete="off" spellcheck="false"><button class="button button-primary" type="submit">Find order</button></div>
+        </form>
+        <div id="order" class="order-result" aria-live="polite"></div>
+      </div>
+    </div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>
