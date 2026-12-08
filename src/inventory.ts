@@ -61,7 +61,8 @@ export async function createHold(
   if (pricing.rowCount !== ids.length) return { result: response(422, { code: 'UNKNOWN_SKU' }) };
   const { rows } = await client.query<StockOption>(`
     SELECT stock.sku_id, stock.node_id, latitude, longitude,
-           available - LEAST(initial, safety_stock) AS sellable
+           available - LEAST(initial, safety_stock) AS sellable,
+           LEAST(initial, safety_stock) AS effective_floor
     FROM stock JOIN fulfilment_nodes USING (node_id)
     WHERE sku_id = ANY($1::text[]) AND available > LEAST(initial, safety_stock)
   `, [ids]);

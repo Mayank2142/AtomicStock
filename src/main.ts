@@ -28,7 +28,12 @@ const options = {
 checkoutApi(app, pool, options);
 const stopReaper = startReaper(app, workerPool);
 const stopCheckout = startCheckoutWorker(app, workerPool, options);
+const poolSamples = process.env.ATOMICSTOCK_SAMPLE_POOL === '1' ? setInterval(() => {
+  app.log.info({ replica: owner, waiting: pool.waitingCount }, 'db-pool-sample');
+}, 250) : undefined;
+poolSamples?.unref();
 app.addHook('onClose', async () => {
+  clearInterval(poolSamples);
   await Promise.all([stopReaper(), stopCheckout()]);
   await Promise.all([pool.end(), workerPool.end()]);
 });

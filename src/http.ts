@@ -1,7 +1,11 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 
 export function service(replica: string, ready: () => Promise<boolean>): FastifyInstance {
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' && { name: replica }, bodyLimit: 32_768 });
+  const app = Fastify({
+    logger: process.env.NODE_ENV !== 'test' && { name: replica },
+    bodyLimit: 32_768,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
+  });
   app.get('/healthz', async () => ({ status: 'ok', replica }));
   app.get('/readyz', async (request, reply) => {
     try {

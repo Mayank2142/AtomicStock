@@ -51,6 +51,6 @@ Provider calls stay outside application transactions. The worker claims a lease 
 
 ## Allocation and verification
 
-Plan at hold time. Start with a feasible nearest-node-per-line plan and search a bounded number of node subsets. Prefer fewer shipments, then shorter total distance, then stable node IDs. A cutoff returns the best proven feasible plan. Persist the choice so the explanation matches the shipments. Replanning after payment, sharded counters, and stock replenishment are outside this build.
+Plan at hold time. Start with a feasible nearest-node-per-line plan and search node subsets in increasing size. Prune using remaining capacity. Once smaller sizes are ruled out, use the shortest possible distance to prune more expensive subsets of the incumbent size. Prefer fewer shipments, then shorter total distance, then stable node IDs. A cutoff returns the best proven feasible plan. Persist the choice so the explanation matches the shipments. Replanning after payment, sharded counters, and stock replenishment are outside this build.
 
 The harness compares against an independent greedy baseline and reads stock, reservation, shipment, and ledger tables directly. It tests the last-unit race, expiry, exact replay, and survivor recovery after a real kill following a durable debit. The scarce-stock and abundant-stock scenarios measure contention and exercise payment outcomes independently of stock availability.

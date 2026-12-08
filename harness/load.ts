@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { Agent, request } from 'node:http';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import type { Pool } from 'pg';
+import { inventoryViolations, settledViolations } from './check.js';
+import { fixture } from './fixtures.js';
+import { isolatedStack } from './stack.js';
+
+interface Job { key: string; body: string }
+interface Reply { status: number; body: string; milliseconds: number }
+interface StockTotal { sku_id: string; sellable: string; sold: string }
+
+function option(name: string, fallback: number, min: number, max: number) {
+  const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
+  const value = raw === undefined ? fallback : Number(raw.split('=')[1]);
+  assert(Number.isInteger(value) && value >= min && value <= max, `Invalid --${name}`);
+  return value;
+}
+
+const exact = process.argv.includes('--exact');
+const abundant = process.argv.includes('--abundant');
+const sellDown = process.argv.includes('--sell-down');
+assert(Number(exact) + Number(abundant) + Number(sellDown) <= 1, 'Choose one load mode');
+const seed = option('seed', 101, 0, 0xffff_ffff);
+const forcedDemand = sellDown ? fixture(seed).stock.flatMap((row) =>
+  Array<string>(Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
+const count = sellDown ? forcedDemand.length : option('count', 5_000, 1, 5_000);
+const concurrency = exact ? count : Math.min(count, option('concurrency', 300, 1, 500));
+const replayCount = Math.min(count, 500);
+const stack = isolatedStack('load', sellDown ? 'docker/payment-success.compose.yaml' : undefined);
+const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxFreeSockets: concurrency });
+const results: Reply[] = [];
+const latencies: number[] = [];
+const demand = new Map<string, number>();
+const metrics = { inFlight: 0, peak: 0, retries: 0, transportFailures: 0, requestRetryResponses: 0 };
+let randomState = seed;
+
+function pick(max: number) {
+  randomState = (Math.imul(randomState, 1_664_525) + 1_013_904_223) >>> 0;
+  return Math.floor((randomState / 2 ** 32) * max);
+}
+
+const jobs = Array.from({ length: count }, (_, index): Job => {
+  if (sellDown) {
+    const skuId = forcedDemand[index];
+    demand.set(skuId, (demand.get(skuId) ?? 0) + 1);
+    return {
+      key: `load-${index}`,
+      body: JSON.stringify({ cart: { lines: [{ skuId, qty: 1 }], destination: { lat: 13, lon: 77 } } }),
+    };
+  }
+  const ids = new Set([pick(50)]);
+  if (index % 7 === 0) ids.add(pick(50));
+  const lines = [...ids].map((value) => {
+    const skuId = `SKU-${String(value + 1).padStart(2, '0')}`;
+    demand.set(skuId, (demand.get(skuId) ?? 0) + 1);
+    return { skuId, qty: 1 };
+  });
+  return {
+    key: `load-${index}`,
+    body: JSON.stringify({ cart: { lines, destination: { lat: 12 + pick(180) / 100, lon: 76 + pick(180) / 100 } } }),
+  };
+});
+
+function http(base: string, path: string, job?: Job, attempt = 'warm'): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const start = performance.now();
+    let counted = false;
+    let ended = false;
+    const endCount = () => {
+      ended = true;
+      if (counted) {
+        metrics.inFlight--;
+        counted = false;
+      }
+    };
+    const req = request(new URL(path, base), {
+      method: job ? 'POST' : 'GET', agent,
+      signal: AbortSignal.timeout(15_000),
+      headers: job ? {
+        'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(job.body),
+        'Idempotency-Key': job.key, 'X-AtomicStock-Attempt': attempt,
+      } : undefined,
+    }, (res) => {
+      endCount();
+      const raw: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => raw.push(chunk));
+      res.once('error', reject);
+      res.once('end', () => resolve({
+        status: res.statusCode ?? 0, body: Buffer.concat(raw).toString('utf8'), milliseconds: performance.now() - start,
+      }));
+    });
+    req.once('finish', () => {
+      if (attempt !== 'initial' || ended) return;
+      counted = true;
+      metrics.inFlight++;
+      metrics.peak = Math.max(metrics.peak, metrics.inFlight);
+    });
+    req.once('error', (error) => {
+      endCount();
+      reject(error);
+    });
+    req.end(job?.body);
+  });
+}
+
+async function checkOnce(base: string, job: Job, attempt: string): Promise<Reply | undefined> {
+  const reply = await http(base, '/checkout', job, attempt).catch(() => undefined);
+  if (!reply || [502, 504].includes(reply.status)) {
+    metrics.transportFailures++;
+    return;
+  }
+  if (reply.status === 503 && reply.body.includes('"REQUEST_RETRY"')) {
+    metrics.requestRetryResponses++;
+    return;
+  }
+  assert([201, 202, 402, 409, 503].includes(reply.status),
+    `Unexpected status for ${job.key}: ${reply.status} ${reply.body}`);
+  return reply;
+}
+
+async function checkout(base: string, job: Job, initialAttempt = 0): Promise<Reply> {
+  for (let attempt = initialAttempt; attempt < 7; attempt++) {
+    if (attempt > 0) {
+      metrics.retries++;
+      await setTimeout(Math.min(1_000, 60 * 2 ** attempt));
+    }
+    const reply = await checkOnce(base, job, attempt === 0 ? 'initial' : 'retry');
+    if (reply) return reply;
+  }
+  throw new Error(`Checkout retry budget exhausted for ${job.key}`);
+}
+
+async function runLimited(indices: number[], limit: number, work: (index: number) => Promise<void>) {
+  let next = 0;
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, indices.length) }, async () => {
+    while (next < indices.length) await work(indices[next++]);
+  }));
+  const failure = settled.find((result) => result.status === 'rejected');
+  if (failure?.status === 'rejected') throw failure.reason;
+}
+
+function proxyConcurrency(log: string) {
+  const targets = new Map<string, number>();
+  const events: [number, number][] = [];
+  for (const line of log.split(/\r?\n/)) {
+    const match = line.match(/\|\s+(\d+\.\d+) (\d+\.\d+) \d+ (\S+) initial POST \/checkout /);
+    if (!match) continue;
+    const [, end, duration, target] = match;
+    const finishMs = Math.round(Number(end) * 1_000);
+    const durationMs = Math.round(Number(duration) * 1_000);
+    if (durationMs) events.push([finishMs - durationMs, 1], [finishMs, -1]);
+    if (target !== '-') targets.set(target, (targets.get(target) ?? 0) + 1);
+  }
+  events.sort(([a, changeA], [b, changeB]) => a - b || changeA - changeB);
+  let active = 0;
+  let peak = 0;
+  for (const [, delta] of events) {
+    active += delta;
+    peak = Math.max(peak, active);
+  }
+  return { peak, upstreams: Object.fromEntries(targets) };
+}
+
+function poolQueuePeaks(log: string): Record<string, number> {
+  const peaks: Record<string, number> = {};
+  for (const line of log.split(/\r?\n/)) {
+    const json = line.slice(line.indexOf('{'));
+    if (!json.includes('"db-pool-sample"')) continue;
+    const { replica, waiting } = JSON.parse(json) as { replica: string; waiting: number };
+    peaks[replica] = Math.max(peaks[replica] ?? 0, waiting);
+  }
+  return peaks;
+}
+
+async function waitForSettlement(app: Pool) {
+  const deadline = performance.now() + 155_000;
+  do {
+    const { rows: [row] } = await app.query<{ held: string }>('SELECT coalesce(sum(reserved), 0) AS held FROM stock');
+    if (row.held === '0') return;
+    await setTimeout(500);
+  } while (performance.now() < deadline);
+  throw new Error('Reserved stock did not settle after the workload');
+}
+
+async function ledgerSnapshot(app: Pool, payment: Pool) {
+  const [orders, entries] = await Promise.all([
+    app.query('SELECT id, status FROM orders ORDER BY id'),
+    payment.query('SELECT * FROM ledger ORDER BY payment_id, kind'),
+  ]);
+  return { orders: orders.rows, entries: entries.rows };
+}
+
+let app: Pool | undefined;
+let payment: Pool | undefined;
+try {
+  const runtime = await stack.start(seed);
+  const { base, app: appPool, payment: paymentPool } = runtime;
+  app = appPool;
+  payment = paymentPool;
+  console.log(runtime.seeded);
+  if (abundant) {
+    await app.query(`
+      UPDATE stock SET initial = initial + 5000, available = available + 5000
+      WHERE (sku_id, node_id) IN (SELECT DISTINCT ON (sku_id) sku_id, node_id FROM stock ORDER BY sku_id, node_id)
+    `);
+  }
+  const journal = join('harness', 'results', stack.project);
+  await mkdir(journal, { recursive: true });
+  await writeFile(join(journal, 'requests.ndjson'), jobs.map((job) => JSON.stringify(job)).join('\n') + '\n');
+  if (exact) {
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      const ready = await http(base, '/healthz');
+      assert.equal(ready.status, 200);
+    }));
+  }
+
+  const beginning = performance.now();
+  const indices = jobs.map((_, index) => index);
+  const started: number[] = [];
+  let violation: unknown;
+  let checking: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    if (checking) return;
+    checking = inventoryViolations(appPool).then((rows) => {
+      if (rows.length) violation = rows;
+    }).catch((error: unknown) => { violation = error; }).finally(() => { checking = undefined; });
+  }, 300);
+  try {
+    if (exact) {
+      const retries: number[] = [];
+      await runLimited(indices, concurrency, async (index) => {
+        started[index] = performance.now();
+        const first = await checkOnce(base, jobs[index], 'initial');
+        if (first) {
+          results[index] = first;
+          latencies[index] = performance.now() - started[index];
+        } else {
+          retries.push(index);
+        }
+      });
+      await runLimited(retries, 300, async (index) => {
+        results[index] = await checkout(base, jobs[index], 1);
+        latencies[index] = performance.now() - started[index];
+      });
+    } else {
+      await runLimited(indices, concurrency, async (index) => {
+        const sent = performance.now();
+        results[index] = await checkout(base, jobs[index]);
+        latencies[index] = performance.now() - sent;
+      });
+    }
+    await writeFile(join(journal, 'responses.ndjson'), results
+      .map((value, index) => JSON.stringify({ key: jobs[index].key, ...value })).join('\n') + '\n');
+  } finally {
+    clearInterval(timer);
+    await checking;
+  }
+  assert.equal(violation, undefined, `Inventory mismatch during load: ${JSON.stringify(violation)}`);
+  const elapsedMs = performance.now() - beginning;
+  const observed = proxyConcurrency(await stack.compose('logs', '--no-color', 'nginx'));
+  const poolWaitingPeak = poolQueuePeaks(await stack.compose('logs', '--no-color', 'app-1', 'app-2'));
+  assert.equal(Object.keys(observed.upstreams).length, 2, 'Expected both replicas to serve the workload');
+  await waitForSettlement(appPool);
+  assert.deepEqual(await inventoryViolations(appPool), []);
+  assert.deepEqual(await settledViolations(appPool, paymentPool), []);
+
+  const sampled = jobs.map((_, index) => index);
+  for (let i = sampled.length - 1; i > 0; i--) {
+    const j = pick(i + 1);
+    [sampled[i], sampled[j]] = [sampled[j], sampled[i]];
+  }
+  const snapshot = await ledgerSnapshot(appPool, paymentPool);
+  for (const index of sampled.slice(0, replayCount)) {
+    const replay = await http(base, '/checkout', jobs[index], 'replay');
+    assert.equal(replay.status, results[index].status);
+    assert.equal(replay.body, results[index].body);
+  }
+  assert.deepEqual(await ledgerSnapshot(appPool, paymentPool), snapshot);
+
+  const { rows } = await appPool.query<StockTotal>(`
+    SELECT sku_id, sum(initial - least(initial, safety_stock)) AS sellable, sum(sold) AS sold
+    FROM stock GROUP BY sku_id ORDER BY sku_id
+  `);
+  const stock = rows.map((row) => ({
+    sku: row.sku_id, sellable: Number(row.sellable), sold: Number(row.sold), demand: demand.get(row.sku_id) ?? 0,
+  }));
+  const total = stock.reduce((sum, row) => ({
+    sold: sum.sold + row.sold, sellable: sum.sellable + row.sellable,
+    opportunity: sum.opportunity + Math.min(row.sellable, row.demand),
+  }), { sold: 0, sellable: 0, opportunity: 0 });
+  const busy = results.filter(({ status, body }) => status === 503 && body.includes('"INVENTORY_BUSY"')).length;
+  const statuses: Record<number, number> = {};
+  for (const reply of results) statuses[reply.status] = (statuses[reply.status] ?? 0) + 1;
+  latencies.sort((a, b) => a - b);
+  const report = {
+    scenario: abundant ? 'abundant' : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
+    seed, count, concurrency, elapsedMs, statuses,
+    ...metrics, proxyPeak: observed.peak, upstreams: observed.upstreams, poolWaitingPeak, replayCount,
+    p95Ms: latencies[Math.ceil(latencies.length * 0.95) - 1],
+    busy, busyRate: busy / count, ...total,
+    sellThrough: total.sellable ? total.sold / total.sellable : null,
+    sellThroughOpportunity: total.opportunity ? total.sold / total.opportunity : null,
+    stock, assessmentConcurrencyMet: metrics.peak >= 5_000 && observed.peak >= 5_000,
+  };
+  await writeFile(join(journal, 'summary.json'), JSON.stringify(report, null, 2) + '\n');
+  const { stock: _stock, ...summary } = report;
+  console.log(JSON.stringify({ ...summary, journal }));
+  if (exact) assert(report.assessmentConcurrencyMet, 'The observed peak fell short of 5,000 concurrent requests');
+  if (sellDown) assert.equal(report.sold, report.sellable, 'Forced-success sales must reach the safety floor');
+  if (abundant && count >= 500) {
+    for (const status of [201, 202, 402]) assert(statuses[status] > 0, `Abundant stock did not exercise HTTP ${status}`);
+  }
+} finally {
+  agent.destroy();
+  await Promise.all([app?.end(), payment?.end()]);
+  await stack.stop();
+}

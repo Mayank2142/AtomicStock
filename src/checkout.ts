@@ -137,6 +137,7 @@ export interface CheckoutOptions {
   owner: string;
   payment: PaymentClient;
   afterDebit?: (id: string, key: string) => Promise<void>;
+  afterVoid?: (id: string) => Promise<void>;
 }
 
 async function ownRequest(pool: Pool, order: OwnedOrder, options: CheckoutOptions) {
@@ -219,6 +220,22 @@ export function checkoutApi(app: FastifyInstance, pool: Pool, options: CheckoutO
     `, [id]);
     return row ?? reply.code(404).send({ code: 'ORDER_NOT_FOUND' });
   });
+
+  app.get<{ Params: { orderId: string } }>('/orders/:orderId/allocation-explanation', async (request, reply) => {
+    const id = uuid(request.params.orderId);
+    if (!id) return reply.code(404).send({ code: 'ORDER_NOT_FOUND' });
+    const { rows: [row] } = await pool.query<{ status: string; allocation: Record<string, unknown> }>(`
+      SELECT o.status, r.allocation FROM orders o
+      JOIN reservations r ON r.id = o.reservation_id WHERE o.id = $1
+    `, [id]);
+    if (!row) return reply.code(404).send({ code: 'ORDER_NOT_FOUND' });
+    if (row.status !== 'CONFIRMED') return reply.code(409).send({ code: 'ALLOCATION_UNAVAILABLE' });
+    return {
+      orderId: id,
+      objective: ['shipment-count', 'total-distance', 'node-id'],
+      allocation: { strategy: 'nearest-node-per-line', optimal: false, ...row.allocation },
+    };
+  });
 }
 
 async function claimDue(pool: Pool, owner: string): Promise<OwnedOrder[]> {
@@ -243,7 +260,8 @@ async function claimDue(pool: Pool, owner: string): Promise<OwnedOrder[]> {
   });
 }
 
-async function resolve(pool: Pool, order: OwnedOrder, payment: PaymentClient) {
+async function resolve(pool: Pool, order: OwnedOrder, options: CheckoutOptions) {
+  const { payment } = options;
   if (order.status !== 'VOID_PENDING') {
     const observation = await payment.lookup(order.id);
     if (matches(order, observation)) {
@@ -263,6 +281,7 @@ async function resolve(pool: Pool, order: OwnedOrder, payment: PaymentClient) {
 
   const observation = await payment.void(order.id, order);
   if (matches(order, observation) && observation.status === 'VOIDED') {
+    await options.afterVoid?.(order.id);
     return settle(pool, order, 'FAILED_VOIDED');
   }
   return defer(pool, order);
@@ -275,7 +294,7 @@ export function startCheckoutWorker(
   const timer = setInterval(() => {
     if (activePass) return;
     activePass = claimDue(pool, options.owner).then(async (claimed) => {
-      await Promise.all(claimed.map((order) => resolve(pool, order, options.payment).catch((error: unknown) => {
+      await Promise.all(claimed.map((order) => resolve(pool, order, options).catch((error: unknown) => {
         app.log.error({ err: error, orderId: order.id }, 'checkout reconciliation failed');
       })));
     }).catch((error: unknown) => app.log.error({ err: error }, 'checkout claim failed'))

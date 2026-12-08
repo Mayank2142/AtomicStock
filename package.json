@@ -12,6 +12,10 @@
     "db:seed": "node dist/harness/seed.js",
     "payment:start": "node dist/harness/payment/main.js",
     "harness:inventory": "node dist/harness/check.js",
+    "harness:crash": "node dist/harness/crash.js",
+    "harness:allocation": "node dist/harness/allocation.js",
+    "harness:load": "node dist/harness/load.js",
+    "harness:all": "node dist/harness/all.js",
     "test": "vitest run"
   },
   "dependencies": {

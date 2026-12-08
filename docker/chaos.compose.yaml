@@ -1,0 +1,12 @@
+services:
+  app-1:
+    environment:
+      ATOMICSTOCK_PAUSE_KEY: after-debit-kill
+
+  payment:
+    environment:
+      ATOMICSTOCK_FORCE_CHARGE: "1"
+
+  nginx:
+    volumes:
+      - ./docker/nginx.chaos.conf:/etc/nginx/nginx.conf:ro

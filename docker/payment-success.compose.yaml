@@ -1,0 +1,4 @@
+services:
+  payment:
+    environment:
+      ATOMICSTOCK_FORCE_CHARGE: "1"

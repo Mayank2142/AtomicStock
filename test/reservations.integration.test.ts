@@ -156,7 +156,7 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
     expect((await post(app1, 'broken')).statusCode).toBe(201);
     await first.query("UPDATE stock SET available = initial, reserved = 0 WHERE sku_id = 'A'");
     expect(await inventoryViolations(first)).toEqual([
-      { sku_id: 'A', node_id: 'N', reserved: 0, held: '1' },
+      { sku_id: 'A', node_id: 'N', reserved: 0, held: '1', sold: 0, shipped: null },
     ]);
   });
 });

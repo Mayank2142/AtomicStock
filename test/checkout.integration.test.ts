@@ -102,6 +102,11 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     const winner = results[0].statusCode === 201 ? 0 : 1;
     const id = results[winner].json<{ orderId: string }>().orderId;
     expect((await state(id)).shipments).toEqual([{ nodeId: 'N', lines: [{ skuId: 'A', qty: 1 }] }]);
+    const explanation = await app2.inject({ method: 'GET', url: `/orders/${id}/allocation-explanation` });
+    expect(explanation.statusCode).toBe(200);
+    expect(explanation.json()).toMatchObject({
+      orderId: id, allocation: { nodeIds: ['N'], slices: [{ nodeId: 'N', skuId: 'A', qty: 1 }] },
+    });
     expect((await post(app2, winner === 0 ? 'first' : 'second')).rawPayload).toEqual(results[winner].rawPayload);
     expect(await counters()).toEqual({ available: 0, reserved: 0, sold: 1 });
     expect(await debits()).toBe(1);
@@ -189,4 +194,34 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     expect((await payment.lookup(id))?.status).toBe('VOIDED');
     expect(await debits()).toBe(0);
   });
+
+  it('repeats a durable void after lease takeover and releases stock exactly once', async () => {
+    scenario = 'timeout-empty';
+    const result = await post(app1, 'void-pause');
+    expect(result.statusCode).toBe(202);
+    const id = result.json<{ orderId: string }>().orderId;
+    let resume!: () => void;
+    let report!: () => void;
+    const paused = new Promise<void>((resolve) => { report = resolve; });
+    const released = new Promise<void>((resolve) => { resume = resolve; });
+    const stop1 = startCheckoutWorker(app1, first, {
+      owner: 'test-1', payment, afterVoid: async () => { report(); await released; },
+    }, 25);
+    let stop2: (() => Promise<void>) | undefined;
+    try {
+      await Promise.race([paused, setTimeout(3_000).then(() => { throw new Error('Void did not reach its failpoint'); })]);
+      expect((await payment.lookup(id))?.status).toBe('VOIDED');
+      expect((await state(id)).status).toBe('VOID_PENDING');
+      expect(await counters()).toEqual({ available: 0, reserved: 1, sold: 0 });
+      await first.query('UPDATE orders SET next_attempt_at = clock_timestamp(), lease_expires_at = clock_timestamp()');
+      stop2 = startCheckoutWorker(app2, second, { owner: 'test-2', payment }, 25);
+      await expect.poll(async () => (await state(id)).status).toBe('FAILED_VOIDED');
+    } finally {
+      resume();
+      await Promise.all([stop1(), stop2?.()]);
+    }
+    expect((await state(id)).settledBy).toBe('test-2');
+    expect(await counters()).toEqual({ available: 1, reserved: 0, sold: 0 });
+    expect((await post(app2, 'void-pause')).rawPayload).toEqual(result.rawPayload);
+  }, 8_000);
 });
