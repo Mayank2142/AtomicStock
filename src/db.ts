@@ -2,7 +2,10 @@ import { Pool, type PoolClient } from 'pg';
 
 export function connect(databaseUrl = process.env.DATABASE_URL, max = 16): Pool {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
-  return new Pool({ connectionString: databaseUrl, max, connectionTimeoutMillis: 2_000 });
+  const pool = new Pool({ connectionString: databaseUrl, max, connectionTimeoutMillis: 2_000 });
+  // pg removes the idle client before emitting this event.
+  pool.on('error', (error: Error) => console.warn('Idle PostgreSQL client disconnected', error.message));
+  return pool;
 }
 
 export async function transaction<T>(

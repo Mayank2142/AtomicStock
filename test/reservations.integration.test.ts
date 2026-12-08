@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
@@ -158,5 +159,21 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
     expect(await inventoryViolations(first)).toEqual([
       { sku_id: 'A', node_id: 'N', reserved: 0, held: '1', sold: 0, shipped: null },
     ]);
+  });
+
+  it('serves a new reservation after PostgreSQL drops an idle connection', async () => {
+    const client = await first.connect();
+    let pid: number;
+    try {
+      const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      pid = rows[0].pid;
+    } finally {
+      client.release();
+    }
+    const disconnected = once(first, 'error', { signal: AbortSignal.timeout(3_000) });
+    const { rows } = await admin.query<{ terminated: boolean }>('SELECT pg_terminate_backend($1) AS terminated', [pid]);
+    expect(rows[0].terminated).toBe(true);
+    await disconnected;
+    expect((await post(app1, 'after-disconnect')).statusCode).toBe(201);
   });
 });

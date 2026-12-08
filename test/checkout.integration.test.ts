@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { settledViolations, snapshotViolations } from '../harness/check.js';
 import { mockPayment, type MockOutcome } from '../harness/payment/service.js';
 import { checkoutApi, startCheckoutWorker } from '../src/checkout.js';
 import { connect } from '../src/db.js';
@@ -224,4 +225,63 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     expect(await counters()).toEqual({ available: 1, reserved: 0, sold: 0 });
     expect((await post(app2, 'void-pause')).rawPayload).toEqual(result.rawPayload);
   }, 8_000);
+
+  it('keeps stock held through lookup and void outages until the provider confirms void', async () => {
+    scenario = 'timeout-empty';
+    const accepted = await post(app1, 'provider-outage');
+    expect(accepted.statusCode).toBe(202);
+    const { orderId } = accepted.json<{ orderId: string }>();
+    let lookupAvailable = false;
+    let voidAvailable = false;
+    const partiallyAvailable: PaymentClient = {
+      ...payment,
+      lookup: async (id) => lookupAvailable ? payment.lookup(id) : undefined,
+      void: async (id, money) => voidAvailable ? payment.void(id, money) : undefined,
+    };
+    const stop = startCheckoutWorker(app2, second, { owner: 'test-2', payment: partiallyAvailable }, 25);
+    const read = async () => {
+      const { rows } = await first.query<{ status: string; attempts: number; lease_owner: string | null }>(
+        'SELECT status, attempts, lease_owner FROM orders WHERE id = $1', [orderId],
+      );
+      return rows[0];
+    };
+    const makeDue = () => first.query(
+      'UPDATE orders SET next_attempt_at = clock_timestamp() WHERE id = $1 AND lease_owner IS NULL', [orderId],
+    );
+    try {
+      await makeDue();
+      await expect.poll(read).toMatchObject({ status: 'PAYMENT_UNKNOWN', attempts: 2, lease_owner: null });
+      expect(await counters()).toEqual({ available: 0, reserved: 1, sold: 0 });
+
+      lookupAvailable = true;
+      await makeDue();
+      await expect.poll(read).toMatchObject({ status: 'VOID_PENDING', attempts: 3, lease_owner: null });
+      expect(await counters()).toEqual({ available: 0, reserved: 1, sold: 0 });
+
+      voidAvailable = true;
+      await makeDue();
+      await expect.poll(read).toMatchObject({ status: 'FAILED_VOIDED' });
+      expect(await counters()).toEqual({ available: 1, reserved: 0, sold: 0 });
+      expect((await post(app2, 'provider-outage')).rawPayload).toEqual(accepted.rawPayload);
+      expect(await settledViolations(first, ledger)).toEqual([]);
+    } finally {
+      await stop();
+    }
+  }, 10_000);
+
+  it('flags replay, reservation, and payment mismatches that row constraints allow', async () => {
+    const result = await post(app1, 'checked-order');
+    expect(result.statusCode).toBe(201);
+    const { orderId } = result.json<{ orderId: string }>();
+    expect(await snapshotViolations(first)).toEqual([]);
+    expect(await settledViolations(first, ledger)).toEqual([]);
+    await first.query("DELETE FROM idempotency_keys WHERE operation = 'checkout'");
+    await first.query("UPDATE reservations SET status = 'RELEASED'");
+    await ledger.query('UPDATE ledger SET amount = amount + 1 WHERE payment_id = $1', [orderId]);
+    expect(await snapshotViolations(first)).toEqual(expect.arrayContaining([
+      `Missing or incomplete checkout replay for ${orderId}`,
+      `Reservation state mismatch for ${orderId}`,
+    ]));
+    expect(await settledViolations(first, ledger)).toContain(`Payment amount or currency mismatch for ${orderId}`);
+  });
 });

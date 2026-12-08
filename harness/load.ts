@@ -4,13 +4,19 @@ import { Agent, request } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
-import { inventoryViolations, settledViolations } from './check.js';
+import { settledViolations, snapshotViolations } from './check.js';
 import { fixture } from './fixtures.js';
 import { isolatedStack } from './stack.js';
 
 interface Job { key: string; body: string }
 interface Reply { status: number; body: string; milliseconds: number }
 interface StockTotal { sku_id: string; sellable: string; sold: string }
+interface Attempt {
+  key: string;
+  phase: 'initial' | 'retry' | 'replay';
+  milliseconds: number;
+  outcome: string;
+}
 
 function option(name: string, fallback: number, min: number, max: number) {
   const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -32,9 +38,11 @@ const replayCount = Math.min(count, 500);
 const stack = isolatedStack('load', sellDown ? 'docker/payment-success.compose.yaml' : undefined);
 const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxFreeSockets: concurrency });
 const results: Reply[] = [];
+const attempts: Attempt[] = [];
 const latencies: number[] = [];
 const demand = new Map<string, number>();
 const metrics = { inFlight: 0, peak: 0, retries: 0, transportFailures: 0, requestRetryResponses: 0 };
+const transportBySource: Record<string, number> = {};
 let randomState = seed;
 
 function pick(max: number) {
@@ -111,10 +119,32 @@ function http(base: string, path: string, job?: Job, attempt = 'warm'): Promise<
   });
 }
 
-async function checkOnce(base: string, job: Job, attempt: string): Promise<Reply | undefined> {
-  const reply = await http(base, '/checkout', job, attempt).catch(() => undefined);
-  if (!reply || [502, 504].includes(reply.status)) {
-    metrics.transportFailures++;
+function recordTransport(source: string) {
+  metrics.transportFailures++;
+  transportBySource[source] = (transportBySource[source] ?? 0) + 1;
+}
+
+async function attemptCheckout(base: string, job: Job, phase: Attempt['phase']): Promise<Reply | undefined> {
+  const start = performance.now();
+  let reply: Reply;
+  try {
+    reply = await http(base, '/checkout', job, phase);
+  } catch (error) {
+    const detail = error as { code?: string; name?: string };
+    const outcome = detail.code ?? detail.name ?? 'NETWORK_ERROR';
+    attempts.push({ key: job.key, phase, milliseconds: performance.now() - start, outcome });
+    if (phase !== 'replay') recordTransport(outcome);
+    return;
+  }
+  attempts.push({ key: job.key, phase, milliseconds: reply.milliseconds, outcome: `HTTP_${reply.status}` });
+  return reply;
+}
+
+async function checkOnce(base: string, job: Job, attempt: 'initial' | 'retry'): Promise<Reply | undefined> {
+  const reply = await attemptCheckout(base, job, attempt);
+  if (!reply) return;
+  if ([502, 504].includes(reply.status)) {
+    recordTransport(`HTTP_${reply.status}`);
     return;
   }
   if (reply.status === 503 && reply.body.includes('"REQUEST_RETRY"')) {
@@ -149,11 +179,14 @@ async function runLimited(indices: number[], limit: number, work: (index: number
 
 function proxyConcurrency(log: string) {
   const targets = new Map<string, number>();
+  const statuses: Record<number, number> = {};
   const events: [number, number][] = [];
   for (const line of log.split(/\r?\n/)) {
-    const match = line.match(/\|\s+(\d+\.\d+) (\d+\.\d+) \d+ (\S+) initial POST \/checkout /);
+    const match = line.match(/\|\s+(\d+\.\d+) (\d+\.\d+) (\d+) (\S+) initial POST \/checkout /);
     if (!match) continue;
-    const [, end, duration, target] = match;
+    const [, end, duration, status, target] = match;
+    const code = Number(status);
+    statuses[code] = (statuses[code] ?? 0) + 1;
     const finishMs = Math.round(Number(end) * 1_000);
     const durationMs = Math.round(Number(duration) * 1_000);
     if (durationMs) events.push([finishMs - durationMs, 1], [finishMs, -1]);
@@ -166,7 +199,7 @@ function proxyConcurrency(log: string) {
     active += delta;
     peak = Math.max(peak, active);
   }
-  return { peak, upstreams: Object.fromEntries(targets) };
+  return { peak, statuses, upstreams: Object.fromEntries(targets) };
 }
 
 function poolQueuePeaks(log: string): Record<string, number> {
@@ -200,6 +233,7 @@ async function ledgerSnapshot(app: Pool, payment: Pool) {
 
 let app: Pool | undefined;
 let payment: Pool | undefined;
+let journal: string | undefined;
 try {
   const runtime = await stack.start(seed);
   const { base, app: appPool, payment: paymentPool } = runtime;
@@ -212,7 +246,7 @@ try {
       WHERE (sku_id, node_id) IN (SELECT DISTINCT ON (sku_id) sku_id, node_id FROM stock ORDER BY sku_id, node_id)
     `);
   }
-  const journal = join('harness', 'results', stack.project);
+  journal = join('harness', 'results', stack.project);
   await mkdir(journal, { recursive: true });
   await writeFile(join(journal, 'requests.ndjson'), jobs.map((job) => JSON.stringify(job)).join('\n') + '\n');
   if (exact) {
@@ -230,7 +264,7 @@ try {
   let checking: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (checking) return;
-    checking = inventoryViolations(appPool).then((rows) => {
+    checking = snapshotViolations(appPool).then((rows) => {
       if (rows.length) violation = rows;
     }).catch((error: unknown) => { violation = error; }).finally(() => { checking = undefined; });
   }, 300);
@@ -270,7 +304,7 @@ try {
   const poolWaitingPeak = poolQueuePeaks(await stack.compose('logs', '--no-color', 'app-1', 'app-2'));
   assert.equal(Object.keys(observed.upstreams).length, 2, 'Expected both replicas to serve the workload');
   await waitForSettlement(appPool);
-  assert.deepEqual(await inventoryViolations(appPool), []);
+  assert.deepEqual(await snapshotViolations(appPool), []);
   assert.deepEqual(await settledViolations(appPool, paymentPool), []);
 
   const sampled = jobs.map((_, index) => index);
@@ -280,7 +314,8 @@ try {
   }
   const snapshot = await ledgerSnapshot(appPool, paymentPool);
   for (const index of sampled.slice(0, replayCount)) {
-    const replay = await http(base, '/checkout', jobs[index], 'replay');
+    const replay = await attemptCheckout(base, jobs[index], 'replay');
+    assert(replay, `No replay response for ${jobs[index].key}`);
     assert.equal(replay.status, results[index].status);
     assert.equal(replay.body, results[index].body);
   }
@@ -300,11 +335,18 @@ try {
   const busy = results.filter(({ status, body }) => status === 503 && body.includes('"INVENTORY_BUSY"')).length;
   const statuses: Record<number, number> = {};
   for (const reply of results) statuses[reply.status] = (statuses[reply.status] ?? 0) + 1;
+  const unknownOutcomes = (await appPool.query<{ status: string; count: number }>(`
+    SELECT o.status, count(*)::integer AS count FROM orders o JOIN idempotency_keys k
+      ON k.operation = 'checkout' AND k.idempotency_key = o.idempotency_key
+    WHERE k.response_status = 202
+    GROUP BY o.status ORDER BY o.status
+  `)).rows;
   latencies.sort((a, b) => a - b);
   const report = {
     scenario: abundant ? 'abundant' : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
     seed, count, concurrency, elapsedMs, statuses,
-    ...metrics, proxyPeak: observed.peak, upstreams: observed.upstreams, poolWaitingPeak, replayCount,
+    ...metrics, transportBySource, proxyPeak: observed.peak, proxyInitialStatuses: observed.statuses,
+    upstreams: observed.upstreams, poolWaitingPeak, replayCount, unknownOutcomes,
     p95Ms: latencies[Math.ceil(latencies.length * 0.95) - 1],
     busy, busyRate: busy / count, ...total,
     sellThrough: total.sellable ? total.sold / total.sellable : null,
@@ -320,8 +362,17 @@ try {
     for (const status of [201, 202, 402]) assert(statuses[status] > 0, `Abundant stock did not exercise HTTP ${status}`);
     assert.equal(statuses[409] ?? 0, 0, 'Checkout reported a stock-out on the abundant fixture');
   }
+  if (abundant && count === 5_000) {
+    for (const status of ['CONFIRMED', 'FAILED_VOIDED']) {
+      assert(unknownOutcomes.some((row) => row.status === status), `No unknown payment settled as ${status}`);
+    }
+  }
 } finally {
   agent.destroy();
-  await Promise.all([app?.end(), payment?.end()]);
-  await stack.stop();
+  try {
+    if (journal) await writeFile(join(journal, 'attempts.ndjson'), attempts.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+  } finally {
+    await Promise.all([app?.end(), payment?.end()]);
+    await stack.stop();
+  }
 }

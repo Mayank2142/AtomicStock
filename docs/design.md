@@ -44,6 +44,7 @@ stateDiagram-v2
 | A request repeats or loses the original reply | Read or wait on the same replay row. Return the stored response bytes. Replaying a saved `202` still returns `202` after the order settles. |
 | A replica dies after committing an order or sending a charge | The survivor claims the due saga after the lease expires. It looks up the existing payment identity and confirms only after verifying the debit. |
 | The provider times out | Keep stock held while looking up the outcome. Persist `VOID_PENDING` before requesting compensation. Release stock only after a verified decline or void. |
+| PostgreSQL drops an idle connection | The pool discards that client. A later request can use a remaining connection or establish a new one. |
 | An old worker resumes after losing its lease | Its fenced transaction fails the owner, version, state, or expiry check. The request waits for the stored result. |
 | Void races a delayed debit | The mock serializes both by payment identity. Void refunds an existing debit or records a tombstone that prevents a late debit. |
 

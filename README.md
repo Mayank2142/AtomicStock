@@ -1,76 +1,187 @@
 # AtomicStock
 
-AtomicStock is a two-replica inventory reservation and checkout service. See the [design](docs/design.md) and [measured verification](docs/verification.md).
+AtomicStock reserves inventory across warehouses and stores, checks out through a durable payment workflow, and explains why each order ships from its chosen locations. Two application replicas share PostgreSQL, so stock and checkout decisions survive the loss of either replica.
 
-## Start the stack
+## Quick start
 
-Use Docker with Compose and Node.js 22.
+Use Docker with Compose v2 and Node.js 22. Docker runs the service stack. Node and npm run the tests and benchmark harness on your machine.
 
-```sh
+```bash
+git clone https://github.com/Mayank2142/AtomicStock.git
+cd AtomicStock
 docker compose up --build -d --wait
-docker compose exec app-1 npm run db:seed -- --seed=101
-curl http://127.0.0.1:8080/readyz
+docker compose exec -T app-1 npm run db:seed -- --seed=101
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-The seed command prints the dataset checksum and its physical and sellable units. Running the same seed again preserves existing reservations and stock. Use a fresh Compose test project and database for a different seed.
+The seed creates **5 warehouses, 200 stores, 50 SKUs, and 1,200 physical units**. Seed 101 has 1,106 sellable units after safety stock. Repeating the same seed preserves existing transactions. The API and database bind to loopback. Set `ATOMICSTOCK_HTTP_PORT` or `ATOMICSTOCK_DB_PORT` before starting Compose to change the default ports of 8080 or 54329.
 
-## Hold stock
+Use `docker compose down` to stop the stack and keep its data. For a disposable development stack, `docker compose down --volumes` deletes both databases in that Compose project so you can start with a different seed.
 
-```sh
-curl -X POST http://127.0.0.1:8080/reservations \
-  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
-  -d '{"cart":{"lines":[{"skuId":"SKU-01","qty":1}],"destination":{"lat":12.97,"lon":77.59}}}'
-docker compose exec app-1 npm run harness:inventory
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["API client or test harness"] --> Proxy["NGINX · :8080"]
+    Proxy --> App1["Fastify replica 1"]
+    Proxy --> App2["Fastify replica 2"]
+    App1 --> Stock[("atomicstock · orders and stock")]
+    App2 --> Stock
+    App1 --> Pay["Internal payment mock"]
+    App2 --> Pay
+    Pay --> Ledger[("atomicstock_payment · debit and refund ledger")]
 ```
 
-A successful response includes the reservation ID and expiry. Reusing the same key and normalized cart replays that response. The expiry loop releases an unclaimed hold after five minutes.
+Both replicas serve the same HTTP routes and run a reservation reaper and checkout recovery worker. PostgreSQL provides durable state and coordinates competing writers. NGINX refreshes replica addresses through Docker DNS and forwards only the public app routes. It leaves write retries to the client. The app and payment mock use separate databases on the same PostgreSQL server.
 
-## Check out
+| Layer | Technology | Responsibility |
+| --- | --- | --- |
+| Runtime | Node.js 22, TypeScript, Fastify 5 | HTTP API, allocation, and background workers |
+| Persistence | PostgreSQL 16 with `pg` | Stock, reservations, saga state, response replay, and a separate payment ledger |
+| Routing and deployment | NGINX, Docker Compose | Load balancing, migrations, and an isolated local stack |
+| Verification | Vitest, GitHub Actions, TypeScript harness | Real-PostgreSQL integration tests, allocation oracle, load generation, and crash recovery |
 
-```sh
-curl -X POST http://127.0.0.1:8080/checkout \
-  -H 'Content-Type: application/json' -H 'Idempotency-Key: checkout-1' \
-  -d '{"reservationId":"<id returned by POST /reservations>"}'
+See [docs/design.md](docs/design.md) for the data model, saga diagram, and transaction boundaries.
+
+## Novelty and design decisions
+
+1. **Holds become the fulfilment plan.** The allocator picks exact SKU and node quantities at reservation time. Verified payment turns those same held quantities into shipments in one transaction. This avoids reallocating stock after a customer has paid.
+2. **Inventory rules live in the database.** Every row satisfies `available + reserved + sold = initial`. Conditional writes preserve `available >= LEAST(initial, safety_stock)`. Transactions lock affected stock in a consistent SKU and node order. The reaper uses database time and `FOR UPDATE SKIP LOCKED` to release expired holds safely across replicas.
+3. **A payment timeout preserves the order and its stock.** The worker reconciles the existing payment ID under a versioned lease. If compensation is needed, it persists `VOID_PENDING` before contacting the provider. The provider either refunds a recorded debit once or writes a tombstone that blocks a delayed debit. A stale worker cannot confirm an order after the void decision.
+4. **Replays preserve the first HTTP result.** The key is scoped to the operation and fingerprinted against a normalized request. The first completed status and body are stored atomically. Returning the serialized `TEXT` body preserves the original response bytes. A later order-state change is visible through the order endpoint.
+5. **Allocation is bounded and explainable.** The search prefers fewer shipments, then less total distance, then ascending node IDs. A greedy incumbent always supplies a feasible fallback. Capacity and distance lower bounds prune the search. On the 5,000-state cap, the explanation records the cutoff and the best plan found without claiming optimality.
+
+### Checkout and recovery
+
+The service commits `PAYMENT_PENDING` and its stock hold before making the payment call. Provider calls happen outside the inventory transaction. A verified charge moves reserved stock to sold, creates shipments, and confirms the order atomically. A verified decline releases the stock.
+
+| Checkout state | What happens to stock |
+| --- | --- |
+| `PAYMENT_PENDING` | The stock stays held while the request owner charges or a successor looks up the payment. |
+| `PAYMENT_UNKNOWN` | The stock stays held while the worker reconciles the provider outcome. |
+| `VOID_PENDING` | The stock stays held until void is verified. Only compensation can finish this order. |
+| `CONFIRMED` | The exact held units are sold. Confirmed shipments are available. |
+| `PAYMENT_DECLINED`, `FAILED_VOIDED` | The hold is released. No shipments are created. |
+
+An unclaimed reservation expires after five minutes. A reservation in checkout belongs to the saga and stays held until the payment outcome is safe. The default worker settings are a 30-second lease, a 2-second provider timeout, and a 120-second reconciliation budget before attempting safe compensation for an unresolved payment.
+
+## API
+
+Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server freezes the payable amount in integer USD cents using its own catalog.
+
+| Route | Request or result |
+| --- | --- |
+| `POST /reservations` | `{ "cart": { "lines": [...], "destination": { "lat": 12.97, "lon": 77.59 } } }` returns a hold with `reservationId` and `expiresAt`. |
+| `POST /checkout` | Accepts either `{ "reservationId": "…" }` or the same `{ "cart": … }` payload for direct checkout. |
+| `GET /orders/<orderId>` | Returns current payment state, amount, currency, settling replica, and shipments. |
+| `GET /orders/<orderId>/allocation-explanation` | For a confirmed order, returns selected nodes, held slices, safety floors, total distance, the greedy comparison, and the search cutoff if any. |
+| `GET /healthz`, `GET /readyz` | Return replica identity. Readiness also checks the database and migration state. |
+
+### Reserve and check out
+
+The examples use a POSIX shell, such as Git Bash on Windows. Change the example keys when creating a new reservation or attempting a new checkout.
+
+```bash
+BASE=http://127.0.0.1:8080
+CART='{"cart":{"lines":[{"skuId":"SKU-01","qty":1}],"destination":{"lat":12.97,"lon":77.59}}}'
+
+curl -i "$BASE/reservations" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-reserve-1' \
+  --data "$CART"
 ```
 
-Direct checkout accepts the same `{ "cart": ... }` payload as reservations. A stored `202 PAYMENT_UNKNOWN` includes an order ID. Follow the latest state with `GET /orders/<orderId>`. The original key continues to replay the same `202`.
+Use the returned `reservationId` in checkout. When trying the direct-checkout route, send `"$CART"` as the body and use a new checkout key.
 
-For a confirmed order, `GET /orders/<orderId>/allocation-explanation` returns the held slices, their safety floors, the greedy comparison, and any search cutoff.
+```bash
+RESERVATION_ID='<reservationId from the previous response>'
+curl -i "$BASE/checkout" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-checkout-1' \
+  --data "{\"reservationId\":\"$RESERVATION_ID\"}"
+```
 
-## Verify locally
+When checkout returns an order ID, read the current state and, after confirmation, the allocation evidence.
 
-```sh
+```bash
+ORDER_ID='<orderId from checkout>'
+curl -fsS "$BASE/orders/$ORDER_ID"
+curl -fsS "$BASE/orders/$ORDER_ID/allocation-explanation"
+```
+
+The payment mock produces successes, declines, and timeouts. For a deterministic success demo, start the stack with `docker compose -f compose.yaml -f docker/payment-success.compose.yaml up --build -d --wait` and use a new checkout key.
+
+### Responses and retries
+
+| Response | Client behavior |
+| --- | --- |
+| `201 HELD` or `201 CONFIRMED` | Use the returned reservation or order ID. |
+| `202 PAYMENT_UNKNOWN` | Poll the order endpoint. Replaying the original POST keeps returning the same `202` and body. |
+| `402 PAYMENT_DECLINED` or `503 FAILED_VOIDED` | The order failed and its stock was released. A new checkout needs a new key. |
+| `409 OUT_OF_STOCK`, `RESERVATION_EXPIRED`, or `RESERVATION_UNAVAILABLE` | Start a new attempt when stock or a new reservation is available. |
+| `503 INVENTORY_BUSY` | The contention budget was exhausted. Use a new key for a new attempt. |
+| `503 REQUEST_RETRY` or a transport failure | Retry the same request with the same key and body. |
+| `422 IDEMPOTENCY_CONFLICT` | The key is already bound to a different normalized request. |
+
+Invalid input returns `400` or `422` depending on the validation failure. A missing order returns `404`. An existing order without a finalized allocation returns `409 ALLOCATION_UNAVAILABLE` on the explanation route.
+
+## Tests and acceptance
+
+Install dependencies and build from the repository root.
+
+```bash
 npm ci
 npm run typecheck
+npm run build
 npm test
 ```
 
-To enable the PostgreSQL integration suite, set `TEST_DATABASE_URL` to the isolated Compose database. With the default port it is `postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock`. The tests create and remove their own schema.
+With the Compose database running, set `TEST_DATABASE_URL` to run the PostgreSQL integration tests as well. Each suite creates and removes its own schema.
 
-## Exercise survivor recovery
-
-```sh
-npm run build
-npm run harness:crash
-npm run harness:crash -- --production
+```bash
+TEST_DATABASE_URL=postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock npm test
 ```
 
-Each run starts a separate Compose project, kills its first replica after a durable debit, and checks that the survivor confirms the order. The production-timed run also creates an abandoned five-minute hold and verifies inventory and payment invariants six minutes after the kill.
+In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicstock@127.0.0.1:54329/atomicstock'` and run `npm.cmd test`. [GitHub Actions](https://github.com/Mayank2142/AtomicStock/actions) runs the build, PostgreSQL tests, and the allocation benchmark on pushes and pull requests.
 
-## Run the acceptance cases
+| Check | Command after `npm run build` |
+| --- | --- |
+| Inspect the running stack's stock and order consistency | `docker compose exec -T app-1 npm run harness:inventory` |
+| Compare allocation against independent greedy | `npm run harness:allocation -- --seed=101` |
+| Smoke-test requests before a larger run | `npm run harness:load -- --seed=101 --count=250 --concurrency=50` |
+| Complete 5,000 logical checkouts at bounded concurrency | `npm run harness:load -- --seed=101 --concurrency=300` |
+| Exercise payment outcomes with sufficient inventory | `npm run harness:load -- --seed=101 --abundant` |
+| Sell all available units without violating safety floors | `npm run harness:load -- --seed=101 --sell-down` |
+| Kill one replica after a durable debit | `npm run harness:crash -- --seed=101` |
+| Verify zero reserved units at six minutes with the first replica still down | `npm run harness:crash -- --seed=101 --production` |
+| Measure a 5,000-concurrent burst at both client and proxy | `npm run harness:load -- --seed=101 --exact` |
+| Run all acceptance cases, including the production-timed kill and exact burst | `npm run harness:all -- --seed=101 --production --exact` |
 
-```sh
-npm run build
-npm run harness:allocation -- --seed=101
-npm run harness:load -- --seed=101 --concurrency=300
-npm run harness:load -- --seed=101 --abundant
-npm run harness:load -- --seed=101 --sell-down
-npm run harness:all -- --seed=101 --production
-npm run harness:load -- --seed=101 --exact
-```
+Every load or crash run creates its own Compose project, uses temporary host ports, then removes its containers and data. The checker reads inventory, order, shipment, and replay data in a consistent PostgreSQL snapshot. After settlement it reconciles order amounts with the independent payment ledger. Load runs write the original requests, final response bodies, per-attempt outcomes, and a summary to `harness/results/<run>/`.
 
-Each load run takes its own deterministic seed and writes a request journal, raw responses, and measured summary under `harness/results/`. The sustained run sends 5,000 logical checkouts through a bounded worker pool. The exact run warms client connections at NGINX before sending checkout traffic, then measures the checkout peak from both sides. The exact check exits nonzero if the measured peak falls short of 5,000.
+### Measured results
 
-## Known limits
+| Check | Result for seed 101 |
+| --- | --- |
+| Sustained checkout | 5,000 orders attempted at a peak of 300 in flight. 500 byte-identical replays. Zero transport failures in the measured run. |
+| Exact concurrency | 5,000 measured in flight at the client and NGINX. The workload settled with same-key retries after burst transport failures. |
+| Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
+| Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
+| Real crash recovery | App-2 recovered the target order after app-1 was killed. Stock reached zero reserved units at the six-minute check and payments reconciled. |
 
-The system models one fixed set of stock rows and uses one currency. Payment is a mock and replay records have no retention policy. Allocation is bounded and may return the best feasible result found so far. In a prolonged provider outage the order keeps its stock until the payment can be confirmed or safely voided. Future work includes replay retention, provider observability, and measured tuning for heavily contended SKUs.
+See [docs/verification.md](docs/verification.md) for the run details, including the exact burst failure count. The burst proves correct recovery under overload. Use the sustained run to judge normal throughput and latency.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `src/` | Public API, inventory, checkout, allocation, replay, and worker code |
+| `migrations/` | Versioned application schema |
+| `harness/` | Fixture generator, mock payment service, load tests, crash tests, and independent checker |
+| `docker/` and `compose.yaml` | PostgreSQL initialization, proxy routing, and test profiles |
+| `test/` | Unit and PostgreSQL-backed integration tests |
+| `docs/` | Design and measured verification |
+
+## Scope and limits
+
+AtomicStock is a local engineering project with a fixed stock dataset, one currency, and a mock payment provider. A sustained provider outage can prolong a checkout hold because the service waits for verified payment or compensation before releasing it. Replay records have no retention job, and an allocation may hit its search cap. Lower split-shipment rates can increase total distance because shipment count is the primary objective. Production follow-on work includes authenticated ingress, real payment integration, replenishment, and hot-SKU contention controls.

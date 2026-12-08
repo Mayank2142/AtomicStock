@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
-import { inventoryViolations, settledViolations } from './check.js';
+import { settledViolations, snapshotViolations } from './check.js';
 import { isolatedStack } from './stack.js';
 
 const stack = isolatedStack('crash', 'docker/chaos.compose.yaml');
 const { compose, project } = stack;
 const production = process.argv.includes('--production');
+const seed = Number(process.argv.find((arg) => arg.startsWith('--seed='))?.slice(7) ?? 101);
 const key = 'after-debit-kill';
 const cart = (skuId: string) => ({ cart: { lines: [{ skuId, qty: 1 }], destination: { lat: 13, lon: 77 } } });
 
@@ -32,10 +33,10 @@ function write(base: string, route: string, id: string, skuId: string, target?: 
   });
 }
 
-async function backgroundCheckout(base: string, index: number) {
+async function backgroundCheckout(base: string, sku: string, index: number) {
   const id = `background-${index}`;
   await until(async () => {
-    const result = await write(base, 'checkout', id, 'SKU-01').catch(() => undefined);
+    const result = await write(base, 'checkout', id, sku).catch(() => undefined);
     if (!result) return;
     const body = await result.text();
     if ([502, 504].includes(result.status)
@@ -49,17 +50,23 @@ let app: Pool | undefined;
 let payment: Pool | undefined;
 try {
   console.log(JSON.stringify({ project, production, status: 'starting' }));
-  const { seeded, base, app: appPool, payment: paymentPool } = await stack.start(101);
+  const { seeded, base, app: appPool, payment: paymentPool } = await stack.start(seed);
   app = appPool;
   payment = paymentPool;
   console.log(seeded);
+  const { rows: skus } = await appPool.query<{ sku_id: string }>(`
+    SELECT DISTINCT sku_id FROM stock WHERE available > least(initial, safety_stock)
+    ORDER BY sku_id LIMIT 3
+  `);
+  assert.equal(skus.length, 3, 'Crash fixture needs three distinct sellable SKUs');
+  const [target, background, abandonedSku] = skus.map(({ sku_id }) => sku_id);
   if (production) {
-    const abandoned = await write(base, 'reservations', 'abandoned', 'SKU-25');
+    const abandoned = await write(base, 'reservations', 'abandoned', abandonedSku);
     assert.equal(abandoned.status, 201);
     await abandoned.text();
   }
 
-  const original = write(base, 'checkout', key, 'SKU-50', 'app-1').catch(() => undefined);
+  const original = write(base, 'checkout', key, target, 'app-1').catch(() => undefined);
   const order = await until(async () => {
     const logs = await compose('logs', '--no-color', 'app-1');
     if (!logs.includes('post-charge-failpoint')) return;
@@ -74,7 +81,7 @@ try {
     return target;
   }, 10_000);
 
-  const traffic = Promise.all(Array.from({ length: 32 }, (_, index) => backgroundCheckout(base, index)));
+  const traffic = Promise.all(Array.from({ length: 32 }, (_, index) => backgroundCheckout(base, background, index)));
   const killedAt = performance.now();
   await compose('kill', '-s', 'SIGKILL', 'app-1');
   console.log(JSON.stringify({ status: 'replica_killed', orderId: order.id }));
@@ -89,7 +96,7 @@ try {
   assert.equal(settled.settled_by, 'app-2');
   const recoveredMs = Math.round(performance.now() - killedAt);
   const replay = await until(async () => {
-    const result = await write(base, 'checkout', key, 'SKU-50');
+    const result = await write(base, 'checkout', key, target);
     const body = await result.text();
     return result.status === 201 ? JSON.parse(body) : undefined;
   }, 5_000);
@@ -101,7 +108,7 @@ try {
     const { rows: [stock] } = await appPool.query<{ held: string }>('SELECT sum(reserved) AS held FROM stock');
     return stock.held === '0' ? true : undefined;
   }, production ? 0 : 50_000);
-  assert.deepEqual(await inventoryViolations(appPool), []);
+  assert.deepEqual(await snapshotViolations(appPool), []);
   assert.deepEqual(await settledViolations(appPool, paymentPool), []);
   assert.equal(await compose('ps', '--status', 'running', '-q', 'app-1'), '');
   console.log(JSON.stringify({

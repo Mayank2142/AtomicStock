@@ -4,13 +4,12 @@ The tests used PostgreSQL 16 in Docker Desktop, two app replicas behind NGINX, a
 
 | Check | Observed result |
 | --- | --- |
-| PostgreSQL and allocator tests | 19 passed. Coverage includes the last-unit races, duplicate admission, expiry, two payment timeout outcomes, stale-owner fencing, and void takeover. |
-| Fresh GitHub clone | `npm ci` and the build passed. Compose started both app replicas, and all 19 tests passed against the fresh PostgreSQL instance. |
-| Sustained checkout | 5,000 logical checkouts at a measured peak of 300 at both client and proxy. Each replica served 2,500 first attempts. All 500 exact replays matched. There were zero transport failures and zero `503 INVENTORY_BUSY` responses. |
+| PostgreSQL and allocator tests | 22 passed locally. Coverage includes last-unit races, expiry, duplicate admission, payment and database outages, void takeover, and deliberately corrupted replay and payment records. |
+| Sustained checkout | 5,000 logical checkouts at a measured peak of 300 at both client and proxy. Both replicas served traffic and all 500 exact replays matched. There were zero transport failures and zero `503 INVENTORY_BUSY` responses. |
 | Assessment concurrency | On the final proxy configuration, peak concurrency reached 5,000 at both the client and NGINX. All 5,000 logical requests completed and 500 exact replays matched. The burst recorded 4,920 transport failures, recovered through 4,920 same-key retries capped at 300 in flight. |
-| Sell-through on the sustained run | 1,106 sold out of 1,106 sellable. p95 logical checkout latency was about 2.12 seconds. |
+| Sell-through on the sustained run | 1,106 sold out of 1,106 sellable. p95 logical checkout latency was about 1.93 seconds. |
 | Forced-success sell-down | A shuffled 3,318-cart workload sold all 1,106 sellable units. The remaining 2,212 carts received `409 OUT_OF_STOCK`. There were zero `503 INVENTORY_BUSY` responses. |
-| Abundant stock | 5,000 checkouts returned 4,011 confirmations, 251 initial unknown outcomes, and 738 declines. All orders settled with balanced payments. All 500 replays matched. |
+| Abundant stock | 5,000 checkouts returned 4,061 immediate confirmations, 215 initial unknown outcomes, and 724 declines. Of the unknown outcomes, 92 confirmed and 123 finished with a verified void. The payment ledger reconciled and all 500 replays matched. |
 | Production-timed crash | App-2 confirmed the target order 30.6 seconds after app-1 was killed. At 360.6 seconds the victim was still down, reserved stock was zero, and both inventory and payment checks passed. |
 | Frozen allocator comparison | 20 of 60 carts split with the bounded allocator versus 60 of 60 with greedy. No cap hits at 5,000 states, including the four-node cases. |
 

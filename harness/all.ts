@@ -8,7 +8,7 @@ const commands = [
   ['load.js', seed],
   ['load.js', seed, '--abundant'],
   ['load.js', seed, '--sell-down'],
-  ['crash.js', ...(production ? ['--production'] : [])],
+  ['crash.js', seed, ...(production ? ['--production'] : [])],
   ...(exact ? [['load.js', seed, '--exact']] : []),
 ];
 
