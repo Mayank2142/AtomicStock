@@ -3,13 +3,14 @@ import { checkoutApi, startCheckoutWorker } from './checkout.js';
 import { connect } from './db.js';
 import { listen, service } from './http.js';
 import { paymentClient } from './payment.js';
+import { catalogCurrency } from './pricing.js';
 import { reservationApi, startReaper } from './reservations.js';
 
 const pool = connect();
 const owner = process.env.APP_ID ?? 'atomicstock';
 const app = service(owner, async () => {
   const result = await pool.query<{ ready: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = '003_checkout.sql') AS ready",
+    "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = '004_inr_catalog.sql') AS ready",
   );
   return result.rows[0].ready;
 });
@@ -21,7 +22,7 @@ app.get('/catalog', async () => {
     FROM skus s LEFT JOIN stock t ON t.sku_id = s.sku_id
     GROUP BY s.sku_id, s.unit_price ORDER BY s.sku_id
   `);
-  return { items: rows };
+  return { currency: catalogCurrency, items: rows };
 });
 reservationApi(app, pool);
 const options = {

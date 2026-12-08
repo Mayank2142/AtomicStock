@@ -31,6 +31,7 @@ async function reserve(
           const outcome = await createHold(client, cart, ttlMs, 'HELD', retryCount >= reservationAttempts);
           const result = 'result' in outcome ? outcome.result : response(201, {
             reservationId: outcome.hold.id, status: 'HELD', expiresAt: outcome.hold.expiresAt,
+            amount: outcome.hold.amount, currency: outcome.hold.currency,
           });
           await completeKey(client, operation, key, result);
           return result;

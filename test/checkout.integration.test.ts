@@ -102,6 +102,7 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     expect(results.map((result) => result.statusCode).sort()).toEqual([201, 409]);
     const winner = results[0].statusCode === 201 ? 0 : 1;
     const id = results[winner].json<{ orderId: string }>().orderId;
+    expect(await state(id)).toMatchObject({ amount: 375, currency: 'INR' });
     expect((await state(id)).shipments).toEqual([{ nodeId: 'N', lines: [{ skuId: 'A', qty: 1 }] }]);
     const explanation = await app2.inject({ method: 'GET', url: `/orders/${id}/allocation-explanation` });
     expect(explanation.statusCode).toBe(200);
@@ -111,6 +112,24 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     expect((await post(app2, winner === 0 ? 'first' : 'second')).rawPayload).toEqual(results[winner].rawPayload);
     expect(await counters()).toEqual({ available: 0, reserved: 0, sold: 1 });
     expect(await debits()).toBe(1);
+    expect((await ledger.query("SELECT amount, currency FROM ledger WHERE kind = 'DEBIT'")).rows)
+      .toEqual([{ amount: 375, currency: 'INR' }]);
+  });
+
+  it('checks out a legacy hold using its frozen amount and currency', async () => {
+    const held = await app1.inject({
+      method: 'POST', url: '/reservations', headers: { 'idempotency-key': 'legacy-hold' }, payload: { cart },
+    });
+    expect(held.statusCode).toBe(201);
+    expect(held.json()).toMatchObject({ amount: 375, currency: 'INR' });
+    const { reservationId } = held.json<{ reservationId: string }>();
+    await first.query("UPDATE reservations SET amount = 775, currency = 'USD' WHERE id = $1", [reservationId]);
+
+    const result = await post(app2, 'legacy-checkout', { reservationId });
+    expect(result.statusCode).toBe(201);
+    expect(await state(result.json<{ orderId: string }>().orderId)).toMatchObject({ amount: 775, currency: 'USD' });
+    expect((await ledger.query("SELECT amount, currency FROM ledger WHERE kind = 'DEBIT'")).rows)
+      .toEqual([{ amount: 775, currency: 'USD' }]);
   });
 
   it('releases an existing reservation on decline and never creates a shipment', async () => {

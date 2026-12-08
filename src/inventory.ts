@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { allocate, compareSlices, type StockOption, type StockSlice } from './allocator.js';
 import type { Cart } from './cart.js';
 import { response, type StoredResponse } from './idempotency.js';
+import { catalogCurrency } from './pricing.js';
 
 export class StockChanged extends Error {}
 
@@ -75,7 +76,7 @@ export async function createHold(
 
   await changeStock(client, allocation.slices, 'hold');
   const id = randomUUID();
-  const currency = 'USD';
+  const currency = catalogCurrency;
   const { rows: [reservation] } = await client.query<{ expires_at: Date }>(`
     INSERT INTO reservations (id, status, expires_at, cart, amount, currency, allocation)
     VALUES ($1, $2, clock_timestamp() + $3::integer * interval '1 millisecond', $4, $5, $6, $7)

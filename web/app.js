@@ -1,11 +1,24 @@
 const el = (id) => document.getElementById(id);
-const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const money = (cents) => currency.format(cents / 100);
+const formatters = new Map();
+function money(minorUnits, currency = 'INR') {
+  if (!formatters.has(currency)) {
+    formatters.set(currency, new Intl.NumberFormat('en-IN', { style: 'currency', currency }));
+  }
+  return formatters.get(currency).format(minorUnits / 100);
+}
 const styles = [
   { name: 'Canvas Chore Jacket', category: 'outerwear', color: 'Oat', photo: 'chore', description: 'A relaxed utility layer with a clean collar and roomy patch pockets.' },
   { name: 'Heavyweight Crew Tee', category: 'essentials', color: 'Ivory', photo: 'tee', description: 'A structured crew neck with an easy fit and a clean finish.' },
   { name: 'Pleated Straight Trouser', category: 'bottoms', color: 'Espresso', photo: 'trouser', description: 'A straight-leg trouser with a front pleat and a full-length drape.' },
   { name: 'Court Low Sneaker', category: 'footwear', color: 'Dark Brown', photo: 'court', description: 'A low-profile court sneaker with a gum sole and understated stitching.' },
+  { name: 'Quilted Liner Jacket', category: 'outerwear', color: 'Olive', photo: 'liner', description: 'A quilted zip-front layer with an easy, collarless cut.' },
+  { name: 'Cotton Mock Neck', category: 'essentials', color: 'Washed Black', photo: 'mockneck', description: 'A long-sleeve cotton top with a soft, raised neckline.' },
+  { name: 'Straight Leg Jean', category: 'bottoms', color: 'Mid Indigo', photo: 'denim', description: 'Clean indigo denim in a straight cut through the leg.' },
+  { name: 'Suede Court Sneaker', category: 'footwear', color: 'Cream', photo: 'suede', description: 'Soft suede uppers and a gum sole in a tonal cream finish.' },
+  { name: 'Brushed Cotton Overshirt', category: 'outerwear', color: 'Tobacco', photo: 'overshirt', description: 'A button-front overshirt with a brushed finish and patch pockets.' },
+  { name: 'Merino Crew Sweater', category: 'essentials', color: 'Burgundy', photo: 'merino', description: 'A fine merino crewneck with ribbed cuffs and hem.' },
+  { name: 'Tapered Twill Trouser', category: 'bottoms', color: 'Sandstone', photo: 'twill', description: 'Easy cotton twill with a soft pleat and a tapered cut.' },
+  { name: 'Leather Penny Loafer', category: 'footwear', color: 'Espresso', photo: 'loafer', description: 'Polished leather with a classic penny strap and stacked sole.' },
 ];
 const orderStatuses = {
   PAYMENT_PENDING: ['Processing payment', 'We’re waiting for the payment provider.'],
@@ -20,13 +33,22 @@ const errors = {
   INVENTORY_BUSY: 'Stock is busy right now. Try again in a moment.',
   RESERVATION_EXPIRED: 'Your hold expired. You can try to reserve the bag again.',
   RESERVATION_UNAVAILABLE: 'This hold is no longer available. Review your bag before trying again.',
-  INVALID_CART: 'Review the quantities and delivery coordinates in your bag.',
+  INVALID_CART: 'Review the quantities in your bag.',
 };
 const storeKey = 'atomicstock-shop';
 const legacyKey = 'atomicstock-pending';
 const cart = new Map();
-const pageSize = 8;
+const pageSize = 12;
+const demoDestination = { lat: 12.97, lon: 77.59 };
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const tiltMotion = matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+const reveal = new IntersectionObserver((entries, observer) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    if (!reducedMotion.matches) entry.target.classList.add('card-enter');
+    observer.unobserve(entry.target);
+  }
+}, { threshold: .18 });
 let items = [];
 let loadState = 'loading';
 let category = 'all';
@@ -87,10 +109,11 @@ function photo(item, eager = false) {
   return img;
 }
 
-function attachTilt(target) {
+function attachTilt(target, touchPreview = false) {
   const strength = Number(target.dataset.strength || 7);
   target.addEventListener('pointermove', (event) => {
-    if (!tiltMotion.matches || event.pointerType !== 'mouse') return;
+    const touch = touchPreview && event.pointerType === 'touch' && event.target.closest('.preview-photo');
+    if (reducedMotion.matches || (!touch && (!tiltMotion.matches || event.pointerType !== 'mouse'))) return;
     const bounds = target.getBoundingClientRect();
     const horizontal = (event.clientX - bounds.left) / bounds.width;
     const vertical = (event.clientY - bounds.top) / bounds.height;
@@ -100,8 +123,9 @@ function attachTilt(target) {
     target.style.setProperty('--light-y', (vertical * 100).toFixed(1) + '%');
     target.classList.add('is-tilting');
   });
-  for (const event of ['pointerleave', 'pointercancel']) {
-    target.addEventListener(event, () => {
+  for (const name of ['pointerleave', 'pointercancel', 'pointerup']) {
+    target.addEventListener(name, (event) => {
+      if (name === 'pointerup' && event.pointerType === 'mouse') return;
       target.classList.remove('is-tilting');
       target.style.removeProperty('--rx');
       target.style.removeProperty('--ry');
@@ -112,7 +136,7 @@ function attachTilt(target) {
 function save() {
   try {
     sessionStorage.setItem(storeKey, JSON.stringify({
-      cart: [...cart], hold, pending, lastOrder, lat: el('lat').value, lon: el('lon').value,
+      cart: [...cart], hold, pending, lastOrder,
     }));
     sessionStorage.removeItem(legacyKey);
   } catch {
@@ -124,12 +148,10 @@ function restore() {
   try {
     const state = JSON.parse(sessionStorage.getItem(storeKey) ?? sessionStorage.getItem(legacyKey));
     if (!state) return;
-    for (const [id, line] of state.cart) cart.set(id, { ...styleFor(id), ...line });
+    for (const [id, line] of state.cart) cart.set(id, { ...styleFor(id), currency: 'USD', ...line });
     hold = state.hold;
     pending = state.pending;
     lastOrder = state.lastOrder;
-    if (typeof state.lat === 'string') el('lat').value = state.lat;
-    if (typeof state.lon === 'string') el('lon').value = state.lon;
     if (pending) showStatus('An earlier request is unresolved. Retry it from your bag to recover its result.');
   } catch {
     // Storage can be unavailable or contain an earlier invalid session.
@@ -178,8 +200,50 @@ function openDialog(id) {
   if (!dialog.open) dialog.showModal();
 }
 
-function productCard(item) {
+const filmDialog = el('film-dialog');
+const filmShots = [...filmDialog.querySelectorAll('.film-shot')];
+const sceneButtons = [...filmDialog.querySelectorAll('[data-scene]')];
+const sceneDuration = 3800;
+let sceneIndex = 0;
+let filmTimer;
+filmDialog.style.setProperty('--scene-duration', sceneDuration + 'ms');
+
+function showScene(index) {
+  sceneIndex = index;
+  for (const [position, shot] of filmShots.entries()) {
+    const active = position === index;
+    shot.hidden = !active;
+    sceneButtons[position].setAttribute('aria-pressed', String(active));
+  }
+}
+
+function setFilmPlaying(playing) {
+  clearInterval(filmTimer);
+  filmDialog.classList.toggle('is-playing', playing);
+  el('film-toggle').textContent = playing ? 'Pause' : 'Play';
+  if (playing) {
+    filmTimer = setInterval(() => showScene((sceneIndex + 1) % filmShots.length), sceneDuration);
+  }
+}
+
+el('film-open').onclick = () => {
+  showScene(0);
+  openDialog('film-dialog');
+  setFilmPlaying(!reducedMotion.matches);
+};
+el('film-toggle').onclick = () => setFilmPlaying(!filmDialog.classList.contains('is-playing'));
+for (const button of sceneButtons) {
+  button.onclick = () => {
+    setFilmPlaying(false);
+    showScene(Number(button.dataset.scene));
+  };
+}
+filmDialog.addEventListener('close', () => setFilmPlaying(false));
+reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) setFilmPlaying(false); });
+
+function productCard(item, index) {
   const card = node('article', '', 'product-card');
+  card.style.setProperty('--enter-delay', (index % 4) * 45 + 'ms');
   const art = node('div', '', 'product-art');
   const cover = node('button', '', 'product-image-button');
   cover.type = 'button';
@@ -198,9 +262,10 @@ function productCard(item) {
   title.type = 'button';
   title.onclick = () => openProduct(item);
   copy.append(title, node('p', item.color + ' · ' + item.skuId, 'product-subtitle'));
-  meta.append(copy, node('span', money(item.unitPrice), 'product-price'));
+  meta.append(copy, node('span', money(item.unitPrice, item.currency), 'product-price'));
   card.append(art, meta);
   attachTilt(card);
+  reveal.observe(card);
   return card;
 }
 
@@ -214,6 +279,7 @@ function renderCatalog() {
   const visible = matching.slice(0, limit);
   const grid = el('catalog');
   grid.setAttribute('aria-busy', String(loadState === 'loading'));
+  reveal.disconnect();
   grid.replaceChildren(...visible.map(productCard));
   if (!visible.length) {
     const message = loadState === 'loading' ? 'Loading live inventory…' :
@@ -257,7 +323,7 @@ function openProduct(item) {
     }
   };
   copy.append(node('p', item.color + ' · ' + item.skuId, 'eyebrow'), name,
-    node('strong', money(item.unitPrice)), node('p', item.description),
+    node('strong', money(item.unitPrice, item.currency)), node('p', item.description),
     node('p', item.sellable + ' available in live inventory'), add);
   detail.replaceChildren(photoFrame, copy);
   updateAddButtons();
@@ -284,7 +350,7 @@ function renderBag() {
     plus.onclick = () => changeQuantity(item, 1);
     stepper.append(minus, node('span', String(line.qty)), plus);
     copy.append(node('h3', line.name), node('p', line.color + ' · ' + line.skuId), stepper);
-    row.append(photo(line), copy, node('strong', money(line.unitPrice * line.qty)));
+    row.append(photo(line), copy, node('strong', money(line.unitPrice * line.qty, line.currency)));
     return row;
   });
   if (!lines.length) {
@@ -301,8 +367,8 @@ function renderBag() {
     (controls.find((control) => control.dataset.quantity === restoreFocus) ?? controls[0]
       ?? el('cart').querySelector('a') ?? el('bag-dialog').querySelector('[data-close]')).focus();
   }
-  el('total').textContent = money([...cart.values()].reduce((sum, item) => sum + item.unitPrice * item.qty, 0));
-  el('lat').disabled = el('lon').disabled = locked();
+  const subtotal = [...cart.values()].reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
+  el('total').textContent = money(hold?.amount ?? subtotal, hold?.currency ?? cart.values().next().value?.currency);
   el('reserve').disabled = busy || !count || Boolean(hold) || pending?.route === 'checkout';
   el('checkout').disabled = busy || !count || pending?.route === 'reservations';
   el('reserve').textContent = pending?.route === 'reservations' ? 'Retry reservation' : 'Reserve for 5 minutes';
@@ -334,7 +400,14 @@ async function refresh() {
   try {
     const { res, data } = await api('/catalog');
     if (!res.ok || !Array.isArray(data.items)) throw Error();
-    items = data.items.map((item, index) => ({ ...item, ...styleFor(item.skuId, index) }));
+    items = data.items.map((item, index) => ({ ...item, ...styleFor(item.skuId, index), currency: data.currency }));
+    if (!locked() && cart.size) {
+      for (const item of items) {
+        const line = cart.get(item.skuId);
+        if (line) cart.set(item.skuId, { ...item, qty: line.qty });
+      }
+      save();
+    }
     loadState = 'ready';
     el('connection').textContent = 'Live inventory';
   } catch {
@@ -350,7 +423,7 @@ function renderOrder(data) {
   const status = orderStatuses[data.status] ?? [data.status, ''];
   const target = el('order');
   target.replaceChildren(node('h3', status[0]), node('p', status[1]), node('p', 'Order ' + data.orderId),
-    node('p', 'Total ' + money(data.amount)));
+    node('p', 'Total ' + money(data.amount, data.currency)));
   if (data.status !== 'CONFIRMED') return;
   const shipments = node('ol');
   for (const shipment of data.shipments) {
@@ -402,14 +475,9 @@ function openTracking(id = lastOrder) {
 async function submit(route) {
   if (busy || !cart.size || (pending && pending.route !== route)) return;
   if (!pending) {
-    if (!(route === 'checkout' && hold) && (!el('lat').checkValidity() || !el('lon').checkValidity())) {
-      el('lat').closest('details').open = true;
-      el('lat').reportValidity() && el('lon').reportValidity();
-      return;
-    }
     const cartBody = {
       lines: [...cart.values()].map(({ skuId, qty }) => ({ skuId, qty })),
-      destination: { lat: Number(el('lat').value), lon: Number(el('lon').value) },
+      destination: demoDestination,
     };
     const payload = route === 'checkout' && hold ? { reservationId: hold.reservationId } : { cart: cartBody };
     pending = { route, key: crypto.randomUUID(), body: JSON.stringify(payload) };
@@ -471,7 +539,8 @@ for (const link of document.querySelectorAll('[data-category]')) {
     setCategory(link.dataset.category);
   };
 }
-for (const target of [document.querySelector('.hero-frame'), el('product-detail')]) attachTilt(target);
+attachTilt(document.querySelector('.hero-frame'));
+attachTilt(el('product-detail'), true);
 el('hero-product').onclick = () => openProduct(items.find((item) => item.skuId === 'SKU-01'));
 el('search-open').onclick = () => {
   el('search').focus({ preventScroll: true });
@@ -486,7 +555,6 @@ el('more').onclick = () => {
 };
 el('bag-open').onclick = () => openDialog('bag-dialog');
 el('track-top').onclick = el('track-footer').onclick = () => openTracking();
-el('lat').onchange = el('lon').onchange = save;
 el('reserve').onclick = () => submit('reservations');
 el('checkout').onclick = () => submit('checkout');
 el('reset').onclick = () => {

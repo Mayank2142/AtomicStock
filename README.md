@@ -49,9 +49,9 @@ See [docs/design.md](docs/design.md) for the data model, saga diagram, and trans
 
 ### Storefront
 
-NGINX serves the frontend from `web/` and routes API requests on the same origin. Product photos and names present the seeded SKUs as four fashion styles. Prices and sellable quantities come from `/catalog`. The hero, catalog cards, and product preview use layered CSS perspective on pointer movement. The site respects reduced-motion preferences, and the product, bag, and order dialogs support keyboard navigation.
+NGINX serves the frontend from `web/` and routes API requests on the same origin. Product photos and names present the seeded SKUs as 12 fashion styles. Prices and sellable quantities come from `/catalog`. The hero, catalog cards, and product preview use layered CSS perspective. The lookbook adds three animated scenes with playback and scene controls. The site respects reduced-motion preferences, and the dialogs support keyboard navigation.
 
-The bag keeps its items, hold, and last checkout in browser session storage. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
+The bag keeps its items, hold, and last checkout in browser session storage. The shop uses a fixed Bengaluru demo destination for fulfilment distance. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
 
 ## Novelty and design decisions
 
@@ -77,11 +77,12 @@ An unclaimed reservation expires after five minutes. A reservation in checkout b
 
 ## API
 
-Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. A cart supports up to 50 input lines, 500 units per SKU after merging, and 2,000 units total. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server freezes the payable amount in integer USD cents using its own catalog.
+Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. A cart supports up to 50 input lines, 500 units per SKU after merging, and 2,000 units total. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server prices new holds and checkouts in INR and freezes the amount in integer paise. Existing reservations and orders retain their original amount and currency.
 
 | Route | Request or result |
 | --- | --- |
-| `POST /reservations` | `{ "cart": { "lines": [...], "destination": { "lat": 12.97, "lon": 77.59 } } }` returns a hold with `reservationId` and `expiresAt`. |
+| `GET /catalog` | Returns the catalog currency, SKU prices in paise, and sellable quantities. |
+| `POST /reservations` | `{ "cart": { "lines": [...], "destination": { "lat": 12.97, "lon": 77.59 } } }` returns a hold with `reservationId`, `expiresAt`, `amount`, and `currency`. |
 | `POST /checkout` | Accepts either `{ "reservationId": "…" }` or the same `{ "cart": … }` payload for direct checkout. |
 | `GET /orders/<orderId>` | Returns current payment state, amount, currency, settling replica, and shipments. |
 | `GET /orders/<orderId>/allocation-explanation` | For a confirmed order, returns selected nodes, held slices, safety floors, total distance, the greedy comparison, and the search cutoff if any. |

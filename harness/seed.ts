@@ -1,4 +1,5 @@
 import { connect, transaction } from '../src/db.js';
+import { demoPriceMultiplier } from '../src/pricing.js';
 import { fixture } from './fixtures.js';
 
 const seed = Number(process.argv.find((arg) => arg.startsWith('--seed='))?.slice(7) ?? 101);
@@ -15,9 +16,9 @@ try {
       return;
     }
     await client.query(`
-      INSERT INTO skus SELECT * FROM jsonb_to_recordset($1::jsonb)
+      INSERT INTO skus SELECT sku_id, unit_price * $2::integer FROM jsonb_to_recordset($1::jsonb)
         AS item(sku_id text, unit_price integer)
-    `, [JSON.stringify(data.skus)]);
+    `, [JSON.stringify(data.skus), demoPriceMultiplier]);
     await client.query(`
       INSERT INTO fulfilment_nodes SELECT * FROM jsonb_to_recordset($1::jsonb)
         AS item(node_id text, latitude double precision, longitude double precision)

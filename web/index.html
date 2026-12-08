@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,8 +7,8 @@
   <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
   <title>AtomicStock — The Everyday Edit</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=3">
-  <script defer src="/app.js?v=3"></script>
+  <link rel="stylesheet" href="/styles.css?v=4">
+  <script defer src="/app.js?v=4"></script>
 </head>
 <body>
   <svg class="icon-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -22,6 +22,7 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5h3.5"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5m-8 4.5L4 7.5m8 4.5v9m-4-15.75 8 4.5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 10 7-10 7V5Z"/></symbol>
   </svg>
   <a class="skip-link" href="#collection">Skip to products</a>
   <div class="announcement">
@@ -48,7 +49,10 @@
           <p class="eyebrow hero-kicker"><span></span> The everyday edit</p>
           <h1 id="hero-heading">The everyday<br><em>uniform.</em></h1>
           <p class="hero-description">Easy layers and quiet staples for wherever the day takes you.</p>
-          <a class="button button-cream" href="#collection">Shop the collection <svg class="icon"><use href="#i-arrow"/></svg></a>
+          <div class="hero-actions">
+            <a class="button button-cream" href="#collection">Shop the collection <svg class="icon"><use href="#i-arrow"/></svg></a>
+            <button id="film-open" class="button button-film" type="button"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg> Watch the lookbook</button>
+          </div>
         </div>
         <button type="button" id="hero-product" class="hero-product" aria-label="Shop the look: Canvas Chore Jacket" hidden>
           <span><small>SHOP THE LOOK</small><strong>Canvas Chore Jacket</strong></span>
@@ -72,7 +76,7 @@
         <div class="categories" role="group" aria-label="Filter by category">
           <button type="button" data-filter="all" aria-pressed="true">All essentials</button>
           <button type="button" data-filter="outerwear" aria-pressed="false">Outerwear</button>
-          <button type="button" data-filter="essentials" aria-pressed="false">Tees</button>
+          <button type="button" data-filter="essentials" aria-pressed="false">Tops</button>
           <button type="button" data-filter="bottoms" aria-pressed="false">Bottoms</button>
           <button type="button" data-filter="footwear" aria-pressed="false">Footwear</button>
         </div>
@@ -88,6 +92,36 @@
     <small>Demo storefront · Payments are simulated</small>
   </footer>
 
+  <dialog id="film-dialog" class="film-dialog" aria-labelledby="film-title">
+    <header class="film-header">
+      <h2 id="film-title">The everyday edit</h2>
+      <button class="icon-button" data-close type="button" aria-label="Close lookbook"><svg class="icon"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="film-stage" id="film-stage">
+      <figure class="film-shot">
+        <img src="/assets/lookbook.webp" alt="A close-up of the oat chore jacket in an oxblood studio" loading="lazy" width="1340" height="754">
+        <figcaption>The canvas layer</figcaption>
+      </figure>
+      <figure class="film-shot film-pair" hidden>
+        <img src="/assets/liner.webp" alt="Olive quilted liner" loading="lazy" width="512" height="512">
+        <img src="/assets/denim.webp" alt="Indigo straight-leg denim" loading="lazy" width="512" height="512">
+        <figcaption>Quilted cotton and denim</figcaption>
+      </figure>
+      <figure class="film-shot" hidden>
+        <img src="/assets/campaign.webp" alt="The finished look with a canvas jacket, ivory tee and espresso trousers" loading="lazy" width="1500" height="1000">
+        <figcaption>The everyday uniform</figcaption>
+      </figure>
+    </div>
+    <footer class="film-controls">
+      <div class="film-scrubber" role="group" aria-label="Lookbook scenes">
+        <button type="button" data-scene="0" aria-pressed="true" aria-label="Scene 1: The canvas layer"><span></span></button>
+        <button type="button" data-scene="1" aria-pressed="false" aria-label="Scene 2: Quilted cotton and denim"><span></span></button>
+        <button type="button" data-scene="2" aria-pressed="false" aria-label="Scene 3: The everyday uniform"><span></span></button>
+      </div>
+      <button id="film-toggle" type="button">Pause</button>
+    </footer>
+  </dialog>
+
   <dialog id="product-dialog" class="product-dialog" aria-labelledby="product-title">
     <button class="close-button icon-button" data-close type="button" aria-label="Close product details"><svg class="icon"><use href="#i-close"/></svg></button>
     <div id="product-detail" class="product-detail"></div>
@@ -99,15 +133,10 @@
       <div class="drawer-content">
         <div id="cart" class="cart-lines"></div>
         <p id="hold-timer" class="hold-timer" hidden></p>
-        <details class="delivery"><summary>Delivery location</summary><div>
-          <p>Coordinates help choose the closest fulfilment nodes.</p>
-          <label>Latitude<input id="lat" type="number" min="-90" max="90" step="any" value="12.97" required></label>
-          <label>Longitude<input id="lon" type="number" min="-180" max="180" step="any" value="77.59" required></label>
-        </div></details>
         <p id="status" class="request-status" role="status" hidden></p>
       </div>
       <footer class="drawer-footer">
-        <div class="subtotal"><span>Subtotal</span><strong id="total">$0.00</strong></div>
+        <div class="subtotal"><span>Subtotal</span><strong id="total">₹0.00</strong></div>
         <button id="checkout" class="button button-primary" type="button">Checkout</button>
         <button id="reserve" class="button button-outline" type="button">Reserve for 5 minutes</button>
         <button id="reset" class="text-button" type="button" hidden>Start a new bag</button>
