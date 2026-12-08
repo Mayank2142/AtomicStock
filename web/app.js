@@ -1,5 +1,5 @@
 import { setupAccount } from './account.js?v=3';
-import { defaultDelivery, setupDelivery } from './delivery.js?v=2';
+import { defaultDelivery, setupDelivery } from './delivery.js?v=3';
 
 const el = (id) => document.getElementById(id);
 const configuration = fetch('/storefront-config', { signal: AbortSignal.timeout(8000) })

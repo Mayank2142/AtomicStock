@@ -59,6 +59,8 @@ On the first load of a shopping session, the storefront asks for browser locatio
 
 See [Maps JavaScript API setup](https://developers.google.com/maps/documentation/javascript/get-api-key) and [Maps URLs](https://developers.google.com/maps/documentation/urls/get-started).
 
+If device location times out in an embedded preview, open the storefront in a desktop browser with location access enabled, or use **Choose on a map** to save a delivery pin. The storefront retries a timed-out or unavailable position lookup before showing the map fallback.
+
 #### Firebase accounts
 
 Create a Firebase web app and enable the Google and Email/Password providers in Firebase Authentication. Add the storefront host to Firebase's authorized domains for the Google sign-in popup and email actions. Configure the public web app values in the local `.env` and recreate Compose.

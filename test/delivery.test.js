@@ -55,12 +55,35 @@ describe('location request on first visit', () => {
     const [, deny] = firstVisit.getCurrentPosition.mock.calls[0];
     deny({ code: 1 });
     await vi.waitFor(() => expect(firstVisit.el('location-prompt-status').textContent).toContain('choose a delivery pin'));
+    expect(firstVisit.el('location-prompt-status').textContent).toContain('Location permission is blocked');
+    expect(firstVisit.getCurrentPosition).toHaveBeenCalledTimes(1);
     expect(firstVisit.onSelect).not.toHaveBeenCalled();
     expect(firstVisit.setItem).toHaveBeenCalledWith('atomicstock-location-prompt', 'asked');
     const reload = page(defaultDelivery, 'asked');
     reload.start();
     expect(reload.el('location-prompt').hidden).toBe(false);
     expect(reload.getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it('retries a position lookup with high accuracy after a timeout', async () => {
+    const { el, start, getCurrentPosition, onSelect } = page();
+    start();
+    expect(getCurrentPosition.mock.calls[0][2]).toMatchObject({ enableHighAccuracy: false, maximumAge: 60000 });
+    getCurrentPosition.mock.calls[0][1]({ code: 3 });
+    await vi.waitFor(() => expect(getCurrentPosition).toHaveBeenCalledTimes(2));
+    const [accept, , options] = getCurrentPosition.mock.calls[1];
+    expect(options).toMatchObject({ enableHighAccuracy: true, maximumAge: 0 });
+    accept({ coords: { latitude: 13, longitude: 77, accuracy: 10 } });
+    await vi.waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1));
+    expect(el('location-prompt').hidden).toBe(true);
+  });
+
+  it('explains when an embedded browser blocks device location', async () => {
+    vi.stubGlobal('document', { featurePolicy: { allowsFeature: () => false } });
+    const { el, start, getCurrentPosition } = page();
+    start();
+    await vi.waitFor(() => expect(el('location-prompt-status').textContent).toContain('This browser window blocks'));
+    expect(getCurrentPosition).not.toHaveBeenCalled();
   });
 
   it('ignores late results after dismissal and respects a saved map pin', async () => {

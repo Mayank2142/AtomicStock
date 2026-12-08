@@ -1,5 +1,13 @@
 export const defaultDelivery = { point: { lat: 12.97, lon: 77.59 }, label: 'Bengaluru demo location' };
 const promptKey = 'atomicstock-location-prompt';
+const locationHelp = {
+  denied: 'Location permission is blocked. Allow Location in your browser’s site settings, then retry, or choose a delivery pin.',
+  unavailable: 'Your browser could not determine your position. Check that device location services are on, then retry, or choose a delivery pin.',
+  timeout: 'Finding your location timed out. Retry in Chrome or Edge with location enabled, or choose a delivery pin.',
+  blocked: 'This browser window blocks location access. Open the storefront in a regular browser or choose a delivery pin.',
+  insecure: 'Automatic location requires HTTPS or localhost. Choose a delivery pin here.',
+  unsupported: 'Device location is unavailable in this browser. Choose a delivery pin.',
+};
 
 function validPoint(lat, lon) {
   return Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180
@@ -31,17 +39,27 @@ function googlePoint(point) {
   return { lat: point.lat, lng: point.lon };
 }
 
-function deviceLocation() {
+function readDevicePosition(geolocation, options) {
   return new Promise((resolve) => {
-    if (!navigator.geolocation) {
-      resolve(null);
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
+    geolocation.getCurrentPosition(({ coords }) => {
       const point = validPoint(coords.latitude, coords.longitude);
-      resolve(point ? { point, accuracy: Math.ceil(coords.accuracy) } : null);
-    }, () => resolve(null), { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+      resolve(point ? { point, accuracy: Math.ceil(coords.accuracy) } : { reason: 'unavailable' });
+    }, ({ code }) => {
+      resolve({ reason: code === 1 ? 'denied' : code === 3 ? 'timeout' : 'unavailable' });
+    }, options);
   });
+}
+
+async function deviceLocation() {
+  if (globalThis.isSecureContext === false) return { reason: 'insecure' };
+  const policy = globalThis.document?.permissionsPolicy ?? globalThis.document?.featurePolicy;
+  if (policy?.allowsFeature?.('geolocation') === false) return { reason: 'blocked' };
+  const { geolocation } = navigator;
+  if (!geolocation) return { reason: 'unsupported' };
+
+  const position = await readDevicePosition(geolocation, { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 });
+  if (position.reason !== 'unavailable' && position.reason !== 'timeout') return position;
+  return readDevicePosition(geolocation, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
 function loadGoogleMaps(key) {
@@ -90,7 +108,8 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
   }
 
   function getLocation() {
-    locationRequest ??= deviceLocation().catch(() => null).finally(() => { locationRequest = undefined; });
+    locationRequest ??= deviceLocation().catch(() => ({ reason: 'unavailable' }))
+      .finally(() => { locationRequest = undefined; });
     return locationRequest;
   }
 
@@ -107,8 +126,9 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     const result = await getLocation();
     startupButton.disabled = false;
     if (request !== startupVersion) return;
-    if (!result) {
-      startupStatus.textContent = 'Location is unavailable. You can choose a delivery pin on the map.';
+    if (result.reason) {
+      startupStatus.textContent = locationHelp[result.reason];
+      startupButton.textContent = 'Retry location';
       return;
     }
     if (onSelect({ point: result.point, label: 'Current location' })) hidePrompt();
@@ -150,6 +170,7 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     el('address-search').reset();
     el('delivery-confirm').disabled = true;
     el('geolocate').disabled = false;
+    el('geolocate').textContent = 'Use my current location';
     el('map-load').disabled = false;
     el('maps-open').textContent = 'Open Google Maps';
     el('maps-open').href = 'https://www.google.com/maps/search/?api=1&query='
@@ -247,8 +268,9 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     const result = await getLocation();
     el('geolocate').disabled = false;
     if (request !== version || !dialog.open) return;
-    if (!result) {
-      message('Could not get your location. Choose a pin in Google Maps instead.');
+    if (result.reason) {
+      message(locationHelp[result.reason]);
+      el('geolocate').textContent = 'Retry location';
       return;
     }
     select(result.point, 'Current location', 'Estimated accuracy: ' + result.accuracy + ' m. Check the pin before saving.');
