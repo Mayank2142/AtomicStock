@@ -54,4 +54,15 @@ describe('bounded allocation', () => {
   it('ships fewer split orders than the independent greedy baseline', () => {
     expect(compareAllocation()).toMatchObject({ feasible: 60, greedySplits: 60, optimizedSplits: 20 });
   });
+
+  it('selects the single W2 shipment in the worked example', () => {
+    const cart = { destination, lines: ['A', 'B', 'C'].map((skuId) => ({ skuId, qty: 1 })) };
+    const options = [
+      stock('A', 'W1', 1, 0.09), stock('B', 'W1', 1, 0.09), stock('C', 'S7', 1, 0.045),
+      ...cart.lines.map(({ skuId }) => stock(skuId, 'W2', 1, 0.36)),
+    ];
+    expect(allocate(cart, options)).toMatchObject({
+      nodeIds: ['W2'], optimal: true, greedy: { nodeIds: ['S7', 'W1'] },
+    });
+  });
 });

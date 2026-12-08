@@ -6,6 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { settledViolations, snapshotViolations } from './check.js';
 import { fixture } from './fixtures.js';
+import { preparePaidCrash, until, verifyRecovery } from './paid-crash.js';
 import { isolatedStack } from './stack.js';
 
 interface Job { key: string; body: string }
@@ -26,22 +27,26 @@ function option(name: string, fallback: number, min: number, max: number) {
 }
 
 const exact = process.argv.includes('--exact');
+const chaos = process.argv.includes('--chaos');
 const abundant = process.argv.includes('--abundant');
 const sellDown = process.argv.includes('--sell-down');
 assert(Number(exact) + Number(abundant) + Number(sellDown) <= 1, 'Choose one load mode');
 const seed = option('seed', 101, 0, 0xffff_ffff);
 const forcedDemand = sellDown ? fixture(seed).stock.flatMap((row) =>
   Array<string>(3 * Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
-const count = sellDown ? forcedDemand.length : option('count', 5_000, 1, 5_000);
+const limit = chaos ? 5_100 : exact ? 5_500 : 5_000;
+const count = sellDown ? forcedDemand.length : option('count', limit, 1, limit);
+assert(!chaos || (exact && count >= 5_000), '--chaos requires the full --exact burst');
 const concurrency = exact ? count : Math.min(count, option('concurrency', 300, 1, 500));
 const replayCount = Math.min(count, 500);
-const stack = isolatedStack('load', sellDown ? 'docker/payment-success.compose.yaml' : undefined);
+const overlay = chaos ? 'docker/chaos.compose.yaml' : sellDown ? 'docker/payment-success.compose.yaml' : undefined;
+const stack = isolatedStack('load', overlay);
 const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxFreeSockets: concurrency });
 const results: Reply[] = [];
 const attempts: Attempt[] = [];
 const latencies: number[] = [];
 const demand = new Map<string, number>();
-const metrics = { inFlight: 0, peak: 0, retries: 0, transportFailures: 0, requestRetryResponses: 0 };
+const metrics = { initialFlushed: 0, inFlight: 0, peak: 0, retries: 0, transportFailures: 0, requestRetryResponses: 0 };
 const transportBySource: Record<string, number> = {};
 let randomState = seed;
 
@@ -106,7 +111,9 @@ function http(base: string, path: string, job?: Job, attempt = 'warm'): Promise<
       }));
     });
     req.once('finish', () => {
-      if (attempt !== 'initial' || ended) return;
+      if (attempt !== 'initial') return;
+      metrics.initialFlushed++;
+      if (ended) return;
       counted = true;
       metrics.inFlight++;
       metrics.peak = Math.max(metrics.peak, metrics.inFlight);
@@ -190,7 +197,7 @@ function proxyConcurrency(log: string) {
     const finishMs = Math.round(Number(end) * 1_000);
     const durationMs = Math.round(Number(duration) * 1_000);
     if (durationMs) events.push([finishMs - durationMs, 1], [finishMs, -1]);
-    if (target !== '-') targets.set(target, (targets.get(target) ?? 0) + 1);
+    if (target.endsWith(':3000')) targets.set(target, (targets.get(target) ?? 0) + 1);
   }
   events.sort(([a, changeA], [b, changeB]) => a - b || changeA - changeB);
   let active = 0;
@@ -256,11 +263,13 @@ try {
       assert.equal(warmed.status, 404);
     }));
   }
+  const crash = chaos ? await preparePaidCrash(stack, base, appPool, paymentPool, true) : undefined;
 
   const beginning = performance.now();
   const indices = jobs.map((_, index) => index);
   const started: number[] = [];
   let violation: unknown;
+  let kill: { killedAt: number; inFlightAtKill: number } | undefined;
   let checking: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (checking) return;
@@ -271,7 +280,7 @@ try {
   try {
     if (exact) {
       const retries: number[] = [];
-      await runLimited(indices, concurrency, async (index) => {
+      const burst = runLimited(indices, concurrency, async (index) => {
         started[index] = performance.now();
         const first = await checkOnce(base, jobs[index], 'initial');
         if (first) {
@@ -281,6 +290,19 @@ try {
           retries.push(index);
         }
       });
+      await Promise.all([burst, crash && (async () => {
+        await until(async () => metrics.initialFlushed === count && metrics.peak >= 5_000 ? true : undefined,
+          7_500, 'the full checkout burst');
+        // The client write can finish before NGINX receives the request across Docker's port forward.
+        await setTimeout(150);
+        assert(metrics.inFlight > 0, 'The original burst must still be active before killing app-1');
+        await stack.compose('kill', '-s', 'SIGKILL', 'app-1');
+        kill = { killedAt: performance.now(), inFlightAtKill: metrics.inFlight };
+        assert(kill.inFlightAtKill > 0, 'app-1 must exit while the original burst is still in flight');
+        console.log(JSON.stringify({
+          status: 'replica_killed_during_burst', orderId: crash.orderId, inFlight: kill.inFlightAtKill,
+        }));
+      })()]);
       await runLimited(retries, 300, async (index) => {
         results[index] = await checkout(base, jobs[index], 1);
         latencies[index] = performance.now() - started[index];
@@ -300,10 +322,35 @@ try {
   }
   assert.equal(violation, undefined, `Inventory mismatch during load: ${JSON.stringify(violation)}`);
   const elapsedMs = performance.now() - beginning;
-  const observed = proxyConcurrency(await stack.compose('logs', '--no-color', 'nginx'));
+  const proxyLog = await stack.compose('logs', '--no-color', 'nginx');
+  if (chaos) await writeFile(join(journal, 'nginx.log'), proxyLog + '\n');
+  const observed = proxyConcurrency(proxyLog);
   const poolWaitingPeak = poolQueuePeaks(await stack.compose('logs', '--no-color', 'app-1', 'app-2'));
   assert.equal(Object.keys(observed.upstreams).length, 2, 'Expected both replicas to serve the workload');
-  await waitForSettlement(appPool);
+  const assessmentConcurrencyMet = metrics.peak >= 5_000 && observed.peak >= 5_000;
+  let recovery: { orderId: string; inFlightAtKill: number; recoveredMs: number; sampledMs: number } | undefined;
+  if (crash && kill) {
+    assert(assessmentConcurrencyMet, `Combined burst reached ${metrics.peak} at the client and ${observed.peak} at NGINX`);
+    const observedAt = await verifyRecovery(appPool, base, crash);
+    const recoveredMs = Math.round(observedAt - kill.killedAt);
+    console.log(JSON.stringify({ status: 'survivor_confirmed', orderId: crash.orderId, recoveredMs }));
+    await setTimeout(Math.max(0, 360_000 - (performance.now() - kill.killedAt)));
+    const { rows: [sample] } = await appPool.query<{ reserved: string; abandoned_expired: boolean }>(`
+      SELECT coalesce(sum(reserved), 0) AS reserved,
+        (SELECT status = 'EXPIRED' FROM reservations WHERE id = $1) AS abandoned_expired
+      FROM stock
+    `, [crash.abandonedId]);
+    recovery = {
+      orderId: crash.orderId, inFlightAtKill: kill.inFlightAtKill, recoveredMs,
+      sampledMs: Math.round(performance.now() - kill.killedAt),
+    };
+    assert.equal(sample.reserved, '0', 'Stock was still reserved at the six-minute checkpoint');
+    assert.equal(sample.abandoned_expired, true, 'The five-minute abandoned hold did not expire');
+    assert.equal(await stack.compose('ps', '--status', 'running', '-q', 'app-1'), '');
+  } else {
+    assert(!chaos, 'The timed run must kill app-1');
+    await waitForSettlement(appPool);
+  }
   assert.deepEqual(await snapshotViolations(appPool), []);
   assert.deepEqual(await settledViolations(appPool, paymentPool), []);
 
@@ -343,7 +390,8 @@ try {
   `)).rows;
   latencies.sort((a, b) => a - b);
   const report = {
-    scenario: abundant ? 'abundant' : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
+    scenario: chaos ? 'assessment-concurrency-and-crash' : abundant ? 'abundant'
+      : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
     seed, count, concurrency, elapsedMs, statuses,
     ...metrics, transportBySource, proxyPeak: observed.peak, proxyInitialStatuses: observed.statuses,
     upstreams: observed.upstreams, poolWaitingPeak, replayCount, unknownOutcomes,
@@ -351,7 +399,7 @@ try {
     busy, busyRate: busy / count, ...total,
     sellThrough: total.sellable ? total.sold / total.sellable : null,
     sellThroughOpportunity: total.opportunity ? total.sold / total.opportunity : null,
-    stock, assessmentConcurrencyMet: metrics.peak >= 5_000 && observed.peak >= 5_000,
+    stock, assessmentConcurrencyMet, recovery,
   };
   await writeFile(join(journal, 'summary.json'), JSON.stringify(report, null, 2) + '\n');
   const { stock: _stock, ...summary } = report;

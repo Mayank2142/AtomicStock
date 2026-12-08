@@ -87,6 +87,22 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
     expect(await available('LOW')).toBe(2);
   });
 
+  it('uses another node when the nearer store has only one sellable unit', async () => {
+    await first.query(`
+      UPDATE stock SET safety_stock = 2 WHERE sku_id = 'B' AND node_id = 'N';
+      INSERT INTO fulfilment_nodes VALUES ('FAR', 1, 1);
+      INSERT INTO stock (sku_id, node_id, initial, safety_stock, available) VALUES ('B', 'FAR', 2, 0, 2);
+    `);
+    const result = await post(app1, 'safety-floor', cart('B', 2));
+    expect(result.statusCode).toBe(201);
+    const { rows } = await first.query('SELECT node_id, available, reserved FROM stock WHERE sku_id = $1 ORDER BY node_id', ['B']);
+    expect(rows).toEqual([
+      { node_id: 'FAR', available: 0, reserved: 2 },
+      { node_id: 'N', available: 3, reserved: 0 },
+    ]);
+    expect(await inventoryViolations(first)).toEqual([]);
+  });
+
   it('rolls back a first stock mutation when a later slice cannot be held', async () => {
     await expect(transaction(first, (client) => changeStock(client, [
       { skuId: 'A', nodeId: 'N', qty: 1 }, { skuId: 'B', nodeId: 'N', qty: 4 },
@@ -96,13 +112,16 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
   });
 
   it('releases expired stock in background reapers without another HTTP call', async () => {
-    const expired = await post(app1, 'expiry');
+    await first.query("UPDATE stock SET initial = 10, available = 10 WHERE sku_id = 'B'");
+    const expired = await post(app1, 'expiry', cart('B', 3));
     expect(expired.statusCode).toBe(201);
+    const counters = async () => (await first.query("SELECT available, reserved FROM stock WHERE sku_id = 'B'")).rows[0];
+    expect(await counters()).toEqual({ available: 7, reserved: 3 });
     await first.query("UPDATE reservations SET expires_at = clock_timestamp() - interval '1 second'");
     const stop1 = startReaper(app1, first, 25);
     const stop2 = startReaper(app2, second, 25);
     try {
-      await expect.poll(() => available('A')).toBe(1);
+      await expect.poll(counters).toEqual({ available: 10, reserved: 0 });
       expect(await inventoryViolations(first)).toEqual([]);
     } finally {
       await Promise.all([stop1(), stop2()]);

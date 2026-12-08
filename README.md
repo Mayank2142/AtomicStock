@@ -155,9 +155,12 @@ In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicsto
 | Kill one replica after a durable debit | `npm run harness:crash -- --seed=101` |
 | Verify zero reserved units at six minutes with the first replica still down | `npm run harness:crash -- --seed=101 --production` |
 | Measure a 5,000-concurrent burst at both client and proxy | `npm run harness:load -- --seed=101 --exact` |
-| Run all acceptance cases, including the production-timed kill and exact burst | `npm run harness:all -- --seed=101 --production --exact` |
+| Kill app-1 after a debit during a 5,000-concurrent burst and verify the six-minute checkpoint | `npm run harness:load -- --seed=101 --exact --chaos` |
+| Run all acceptance cases, including the exact burst with and without a replica kill | `npm run harness:all -- --seed=101 --production --exact` |
 
 Every load or crash run creates its own Compose project, uses temporary host ports, then removes its containers and data. The checker reads inventory, order, shipment, and replay data in a consistent PostgreSQL snapshot. After settlement it reconciles order amounts with the independent payment ledger. Load runs write the original requests, final response bodies, per-attempt outcomes, and a summary to `harness/results/<run>/`.
+
+The exact runs offer more than 5,000 checkouts so early replies leave headroom for the required measured peak of at least 5,000. The combined run offers 5,100 with forced-success payments to target a checkout paused after a durable debit. It records active burst requests when app-1 exits. The separate exact run offers 5,500 with the normal payment outcome mix.
 
 To include the payment ledger when checking a settled local run, supply its database connection to the checker.
 
@@ -171,12 +174,13 @@ docker compose exec -T \
 
 | Check | Result for seed 101 |
 | --- | --- |
-| Tests and full acceptance | 22 tests passed locally and in GitHub Actions. The full timed acceptance command passed. |
+| Tests | 24 passed, including the worked expiry, safety-stock, and W2 examples. |
 | Sustained checkout | 5,000 logical checkouts at a peak of 300 in flight. 500 byte-identical replays. Zero transport failures and 1.93 seconds p95 latency. |
-| Exact concurrency | 5,000 measured in flight at the client and NGINX. Zero transport failures. 283 same-key retries handled explicit `REQUEST_RETRY` responses. |
+| Exact concurrency | A 5,500-checkout burst reached 5,370 concurrent requests at NGINX. All logical requests completed and all 500 replays matched after draining same-key retries. |
 | Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
 | Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
 | Real crash recovery | App-2 confirmed the interrupted order in 31.3 seconds. At six minutes, reserved units were zero and payments reconciled with app-1 still down. |
+| Combined burst and crash | NGINX measured 5,098 concurrent checkouts. App-1 exited with 2,510 requests still in flight. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
 
 See [docs/verification.md](docs/verification.md) for run details. The burst verifies recovery under overload. Use the sustained run to judge normal throughput and latency.
 
