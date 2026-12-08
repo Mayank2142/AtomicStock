@@ -1,4 +1,10 @@
+import { setupAccount } from './account.js?v=1';
+import { defaultDelivery, setupDelivery } from './delivery.js?v=1';
+
 const el = (id) => document.getElementById(id);
+const configuration = fetch('/storefront-config', { signal: AbortSignal.timeout(8000) })
+  .then((response) => response.ok ? response.json() : {})
+  .catch(() => ({}));
 const formatters = new Map();
 function money(minorUnits, currency = 'INR') {
   if (!formatters.has(currency)) {
@@ -39,7 +45,6 @@ const storeKey = 'atomicstock-shop';
 const legacyKey = 'atomicstock-pending';
 const cart = new Map();
 const pageSize = 12;
-const demoDestination = { lat: 12.97, lon: 77.59 };
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const tiltMotion = matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
 const reveal = new IntersectionObserver((entries, observer) => {
@@ -56,11 +61,13 @@ let limit = pageSize;
 let hold;
 let pending;
 let lastOrder;
+let delivery = defaultDelivery;
 let busy = false;
 let tracking = 0;
 let trackingId;
 let previewId;
 let toastTimer;
+let lastAddedId;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -80,11 +87,13 @@ function icon(name) {
   return svg;
 }
 
-function iconButton(name, label, className) {
+function quantityButton(symbol, label, className) {
   const button = node('button', '', className);
   button.type = 'button';
   button.setAttribute('aria-label', label);
-  button.append(icon(name));
+  const glyph = node('span', symbol, 'quantity-glyph');
+  glyph.setAttribute('aria-hidden', 'true');
+  button.append(glyph);
   return button;
 }
 
@@ -136,7 +145,7 @@ function attachTilt(target, touchPreview = false) {
 function save() {
   try {
     sessionStorage.setItem(storeKey, JSON.stringify({
-      cart: [...cart], hold, pending, lastOrder,
+      cart: [...cart], hold, pending, lastOrder, delivery,
     }));
     sessionStorage.removeItem(legacyKey);
   } catch {
@@ -152,6 +161,7 @@ function restore() {
     hold = state.hold;
     pending = state.pending;
     lastOrder = state.lastOrder;
+    delivery = state.delivery ?? defaultDelivery;
     if (pending) showStatus('An earlier request is unresolved. Retry it from your bag to recover its result.');
   } catch {
     // Storage can be unavailable or contain an earlier invalid session.
@@ -165,10 +175,24 @@ function showStatus(message = '') {
 
 function notifyAdded(item) {
   const toast = el('toast');
-  toast.textContent = item.name + ' added to your bag';
+  lastAddedId = item.skuId;
+  const message = item.name + ' added to your bag';
+  const content = node('div');
+  const view = node('button', 'View bag');
+  view.type = 'button';
+  view.onclick = () => {
+    toast.hidden = true;
+    openDialog('bag-dialog');
+  };
+  content.append(icon('i-check'), node('p', message), view);
+  toast.replaceChildren(content);
   toast.hidden = false;
+  el('bag-added').replaceChildren(icon('i-check'), node('span', message));
+  el('bag-added').hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => {
+    if (!toast.contains(document.activeElement)) toast.hidden = true;
+  }, 5000);
   const counter = el('bag-count');
   counter.classList.remove('bump');
   requestAnimationFrame(() => counter.classList.add('bump'));
@@ -199,6 +223,14 @@ function openDialog(id) {
   }
   if (!dialog.open) dialog.showModal();
 }
+
+setupAccount(el, configuration, openDialog);
+setupDelivery(el, configuration, () => delivery, (selection) => {
+  if (locked()) return;
+  delivery = selection;
+  save();
+  renderBag();
+});
 
 const filmDialog = el('film-dialog');
 const filmShots = [...filmDialog.querySelectorAll('.film-shot')];
@@ -252,7 +284,7 @@ function productCard(item, index) {
   cover.onclick = () => openProduct(item);
   art.append(cover);
   if (item.sellable <= 5) art.append(node('span', item.sellable ? 'Low stock' : 'Sold out', 'product-chip'));
-  const add = iconButton('i-plus', 'Add ' + item.name + ' to bag', 'quick-add');
+  const add = quantityButton('+', 'Add ' + item.name + ' to bag', 'quick-add');
   add.dataset.add = item.skuId;
   add.onclick = () => { if (changeQuantity(item, 1)) notifyAdded(item); };
   art.append(add);
@@ -334,14 +366,15 @@ function renderBag() {
   const count = itemCount();
   el('bag-count').textContent = count;
   el('bag-open').setAttribute('aria-label', 'Shopping bag, ' + count + (count === 1 ? ' item' : ' items'));
+  if (!cart.has(lastAddedId)) el('bag-added').hidden = true;
   const restoreFocus = document.activeElement?.dataset.quantity;
   const lines = [...cart.values()].map((line) => {
     const item = items.find((product) => product.skuId === line.skuId) ?? line;
     const row = node('div', '', 'cart-line');
     const copy = node('div');
     const stepper = node('div', '', 'stepper');
-    const minus = iconButton('i-minus', 'Remove one ' + line.name);
-    const plus = iconButton('i-plus', 'Add one ' + line.name);
+    const minus = quantityButton('−', 'Remove one ' + line.name);
+    const plus = quantityButton('+', 'Add one ' + line.name);
     minus.dataset.quantity = line.skuId + '-minus';
     plus.dataset.quantity = line.skuId + '-plus';
     minus.disabled = locked();
@@ -369,6 +402,9 @@ function renderBag() {
   }
   const subtotal = [...cart.values()].reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
   el('total').textContent = money(hold?.amount ?? subtotal, hold?.currency ?? cart.values().next().value?.currency);
+  el('bag-delivery').hidden = !count;
+  el('delivery-summary').textContent = delivery.label;
+  el('delivery-open').disabled = locked();
   el('reserve').disabled = busy || !count || Boolean(hold) || pending?.route === 'checkout';
   el('checkout').disabled = busy || !count || pending?.route === 'reservations';
   el('reserve').textContent = pending?.route === 'reservations' ? 'Retry reservation' : 'Reserve for 5 minutes';
@@ -477,7 +513,7 @@ async function submit(route) {
   if (!pending) {
     const cartBody = {
       lines: [...cart.values()].map(({ skuId, qty }) => ({ skuId, qty })),
-      destination: demoDestination,
+      destination: delivery.point,
     };
     const payload = route === 'checkout' && hold ? { reservationId: hold.reservationId } : { cart: cartBody };
     pending = { route, key: crypto.randomUUID(), body: JSON.stringify(payload) };

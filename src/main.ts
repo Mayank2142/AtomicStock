@@ -15,6 +15,24 @@ const app = service(owner, async () => {
   return result.rows[0].ready;
 });
 const workerPool = connect(undefined, 4);
+app.get('/storefront-config', async (_request, reply) => {
+  const apiKey = process.env.FIREBASE_WEB_API_KEY;
+  const authDomain = process.env.FIREBASE_AUTH_DOMAIN;
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const appId = process.env.FIREBASE_WEB_APP_ID;
+  const emulator = process.env.FIREBASE_AUTH_EMULATOR === '1';
+  const firebase = emulator ? {
+    apiKey: 'demo-atomicstock', projectId: 'demo-atomicstock', emulator: true,
+  } : apiKey && authDomain && projectId && appId ? {
+    apiKey, authDomain, projectId, appId,
+  } : null;
+  const maps = process.env.GOOGLE_MAPS_BROWSER_KEY ? {
+    key: process.env.GOOGLE_MAPS_BROWSER_KEY,
+    mapId: process.env.GOOGLE_MAPS_MAP_ID || 'DEMO_MAP_ID',
+  } : null;
+  reply.header('Cache-Control', 'no-store');
+  return { firebase, maps };
+});
 app.get('/catalog', async () => {
   const { rows } = await pool.query(`
     SELECT s.sku_id AS "skuId", s.unit_price AS "unitPrice",

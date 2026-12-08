@@ -51,7 +51,31 @@ See [docs/design.md](docs/design.md) for the data model, saga diagram, and trans
 
 NGINX serves the frontend from `web/` and routes API requests on the same origin. Product photos and names present the seeded SKUs as 12 fashion styles. Prices and sellable quantities come from `/catalog`. The hero, catalog cards, and product preview use layered CSS perspective. The lookbook adds three animated scenes with playback and scene controls. The site respects reduced-motion preferences, and the dialogs support keyboard navigation.
 
-The bag keeps its items, hold, and last checkout in browser session storage. The shop uses a fixed Bengaluru demo destination for fulfilment distance. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
+The bag keeps its items, delivery pin, hold, and last checkout in browser session storage. Use **Deliver to → Change** to choose a destination. The shop starts with a Bengaluru demo destination and sends the selected coordinates when it creates a new hold or checkout. Unresolved writes preserve the request key and body for a safe retry. When a checkout returns an order ID, the storefront polls that order and uses its latest payment and shipment state.
+
+#### Google Maps delivery
+
+The delivery dialog can open Google Maps to review a pin and accept copied coordinates or a full Google Maps pin link. It also offers browser geolocation on request. Configure a website-restricted `GOOGLE_MAPS_BROWSER_KEY` and a JavaScript map ID as `GOOGLE_MAPS_MAP_ID` in the local `.env` to enable the interactive map. Enable Maps JavaScript API and Geocoding API in the associated Google Cloud project for map pin selection and address search. Recreate the Compose services after changing configuration.
+
+See [Maps JavaScript API setup](https://developers.google.com/maps/documentation/javascript/get-api-key) and [Maps URLs](https://developers.google.com/maps/documentation/urls/get-started).
+
+#### Firebase email accounts
+
+Create a Firebase web app and enable the Email/Password provider in Firebase Authentication. Add the storefront host to Firebase's authorized domains for email actions. Configure the public web app values in the local `.env` and recreate Compose.
+
+```dotenv
+FIREBASE_AUTH_EMULATOR=0
+FIREBASE_WEB_API_KEY=
+FIREBASE_AUTH_DOMAIN=
+FIREBASE_PROJECT_ID=
+FIREBASE_WEB_APP_ID=
+```
+
+The account dialog supports email/password sign-up, sign-in, verification and password reset. Firebase manages the storefront account session. Keep admin credentials and service account keys outside storefront configuration. The local storefront accepts guest checkout and order lookup by order ID for the inventory harness.
+
+To try the account flows locally, run `firebase emulators:start --only auth --project demo-atomicstock` with the Firebase CLI and start Compose with `FIREBASE_AUTH_EMULATOR=1`. The emulator prints verification and password-reset links in its terminal.
+
+See [Firebase email authentication](https://firebase.google.com/docs/auth/web/password-auth) and the [Authentication emulator](https://firebase.google.com/docs/emulator-suite/connect_auth).
 
 ## Novelty and design decisions
 

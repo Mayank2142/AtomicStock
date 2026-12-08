@@ -7,8 +7,8 @@
   <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
   <title>AtomicStock — The Everyday Edit</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=4">
-  <script defer src="/app.js?v=4"></script>
+  <link rel="stylesheet" href="/styles.css?v=10">
+  <script type="module" src="/app.js?v=10"></script>
 </head>
 <body>
   <svg class="icon-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -16,13 +16,13 @@
     <symbol id="i-up-right" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
     <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 7.5h14l1 13H4l1-13Z"/><path d="M9 10V6a3 3 0 0 1 6 0v4"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5h3.5"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5m-8 4.5L4 7.5m8 4.5v9m-4-15.75 8 4.5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 10 7-10 7V5Z"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.2a7 7 0 0 1 14 0V20"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 4.8-7 10.5-7 10.5S5 14.8 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></symbol>
   </svg>
   <a class="skip-link" href="#collection">Skip to products</a>
   <div class="announcement">
@@ -38,6 +38,7 @@
     <a class="wordmark" href="/" aria-label="AtomicStock home"><img src="/assets/mark.svg" width="25" height="25" alt="">AtomicStock<span>.</span></a>
     <div class="header-actions">
       <button class="icon-button" id="search-open" type="button" aria-label="Search products"><svg class="icon"><use href="#i-search"/></svg></button>
+      <button class="account-button" id="account-open" type="button" aria-label="Sign in"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span id="account-label">Sign in</span></button>
       <button class="bag-button" id="bag-open" type="button" aria-label="Shopping bag, 0 items"><svg class="icon"><use href="#i-bag"/></svg><span class="bag-label">Bag</span><span id="bag-count">0</span></button>
     </div>
   </header>
@@ -83,13 +84,12 @@
         <label class="sort-label">Sort <select id="sort"><option value="featured">Featured</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option></select></label>
       </div>
       <div id="catalog" class="product-grid" aria-busy="true"><p class="catalog-message">Loading live inventory…</p></div>
-      <div class="collection-end"><button id="more" class="button button-outline" type="button" hidden>Show more products <svg class="icon"><use href="#i-plus"/></svg></button><p id="product-count" aria-live="polite"></p></div>
+      <div class="collection-end"><button id="more" class="button button-outline" type="button" hidden>Show more products <span aria-hidden="true">+</span></button><p id="product-count" aria-live="polite"></p></div>
     </section>
   </main>
   <footer class="site-footer">
     <a class="wordmark" href="/"><img src="/assets/mark.svg" width="25" height="25" alt="">AtomicStock<span>.</span></a>
     <div><a href="#collection">Shop the collection</a><button id="track-footer" type="button">Track order <svg class="icon"><use href="#i-up-right"/></svg></button></div>
-    <small>Demo storefront · Payments are simulated</small>
   </footer>
 
   <dialog id="film-dialog" class="film-dialog" aria-labelledby="film-title">
@@ -131,8 +131,14 @@
     <div class="drawer-shell">
       <header class="drawer-header"><div><p class="eyebrow">AtomicStock</p><h2 id="bag-title">Your bag<span>.</span></h2></div><button class="icon-button" data-close type="button" aria-label="Close shopping bag"><svg class="icon"><use href="#i-close"/></svg></button></header>
       <div class="drawer-content">
+        <p id="bag-added" class="bag-added" role="status" hidden></p>
         <div id="cart" class="cart-lines"></div>
         <p id="hold-timer" class="hold-timer" hidden></p>
+        <div id="bag-delivery" class="bag-delivery" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg>
+          <div><strong>Deliver to</strong><p id="delivery-summary">Bengaluru demo location</p></div>
+          <button id="delivery-open" class="text-button" type="button">Change</button>
+        </div>
         <p id="status" class="request-status" role="status" hidden></p>
       </div>
       <footer class="drawer-footer">
@@ -140,7 +146,7 @@
         <button id="checkout" class="button button-primary" type="button">Checkout</button>
         <button id="reserve" class="button button-outline" type="button">Reserve for 5 minutes</button>
         <button id="reset" class="text-button" type="button" hidden>Start a new bag</button>
-        <p class="demo-note">Demo checkout · No real payment</p>
+        <p class="demo-note">Demo storefront · Payments are simulated</p>
       </footer>
     </div>
   </dialog>
@@ -154,6 +160,68 @@
         </form>
         <div id="order" class="order-result" aria-live="polite"></div>
       </div>
+    </div>
+  </dialog>
+  <dialog id="delivery-dialog" class="shop-dialog" aria-labelledby="delivery-title">
+    <header class="shop-dialog-header">
+      <div><p class="eyebrow">Delivery</p><h2 id="delivery-title">Set your location</h2></div>
+      <button class="icon-button" data-close type="button" aria-label="Close delivery location"><svg class="icon"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="shop-dialog-body">
+      <div class="location-actions">
+        <button id="map-load" class="button button-outline" type="button" hidden>Use Google Maps</button>
+        <a id="maps-open" class="button button-outline" href="https://www.google.com/maps/search/?api=1&amp;query=Bengaluru" target="_blank" rel="noopener noreferrer">Open Google Maps</a>
+        <button id="geolocate" class="button button-outline" type="button">Use my current location</button>
+      </div>
+      <div id="map-tools" hidden>
+        <form id="address-search" class="inline-form">
+          <label for="delivery-address">Find an address</label>
+          <div><input id="delivery-address" type="search" placeholder="Street, city or PIN code" maxlength="200" required><button class="button button-outline">Find</button></div>
+        </form>
+        <p class="field-help">Select the delivery point on the map to adjust the pin.</p>
+        <div id="delivery-map" class="delivery-map" aria-label="Google map for selecting a delivery point"></div>
+      </div>
+      <form id="pin-form" class="inline-form">
+        <label for="pin-input">Paste a Google Maps pin</label>
+        <p class="field-help">In Google Maps, select the exact point and copy its coordinates.</p>
+        <div><input id="pin-input" placeholder="Coordinates or full Maps link" maxlength="2048" spellcheck="false" required><button class="button button-outline">Check pin</button></div>
+      </form>
+      <p id="location-result" class="location-result" role="status" hidden></p>
+      <button id="delivery-confirm" class="button button-primary form-primary" type="button" disabled>Use this delivery location</button>
+    </div>
+  </dialog>
+
+  <dialog id="account-dialog" class="shop-dialog account-dialog" aria-labelledby="account-title">
+    <header class="shop-dialog-header">
+      <div><p class="eyebrow">AtomicStock</p><h2 id="account-title">Your account</h2></div>
+      <button class="icon-button" data-close type="button" aria-label="Close account"><svg class="icon"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="shop-dialog-body">
+      <p id="account-mode" class="field-help" hidden></p>
+      <div id="account-guest" hidden>
+        <div class="account-modes" role="group" aria-label="Account actions">
+          <button class="button button-outline" type="button" data-auth-mode="signin" aria-pressed="true">Sign in</button>
+          <button class="button button-outline" type="button" data-auth-mode="signup" aria-pressed="false">Create account</button>
+        </div>
+        <form id="account-form" class="account-form">
+          <label for="account-email">Email address</label>
+          <input id="account-email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="account-password">Password</label>
+          <input id="account-password" type="password" autocomplete="current-password" required>
+          <button class="button button-primary form-primary" id="account-submit">Sign in</button>
+          <button class="text-button" id="account-reset" type="button">Forgot password?</button>
+        </form>
+      </div>
+      <div id="account-profile" hidden>
+        <strong id="profile-email"></strong>
+        <p class="field-help" id="profile-state"></p>
+        <div class="location-actions" id="profile-verify" hidden>
+          <button class="button button-outline" id="send-verification" type="button">Send verification email</button>
+          <button class="button button-outline" id="refresh-verification" type="button">Check verification</button>
+        </div>
+        <button class="button button-primary form-primary" id="account-signout" type="button">Sign out</button>
+      </div>
+      <p id="account-message" class="location-result" role="status">Loading account…</p>
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
