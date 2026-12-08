@@ -67,7 +67,7 @@ An unclaimed reservation expires after five minutes. A reservation in checkout b
 
 ## API
 
-Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server freezes the payable amount in integer USD cents using its own catalog.
+Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. A cart supports up to 50 input lines, 500 units per SKU after merging, and 2,000 units total. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server freezes the payable amount in integer USD cents using its own catalog.
 
 | Route | Request or result |
 | --- | --- |
@@ -159,17 +159,26 @@ In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicsto
 
 Every load or crash run creates its own Compose project, uses temporary host ports, then removes its containers and data. The checker reads inventory, order, shipment, and replay data in a consistent PostgreSQL snapshot. After settlement it reconciles order amounts with the independent payment ledger. Load runs write the original requests, final response bodies, per-attempt outcomes, and a summary to `harness/results/<run>/`.
 
+To include the payment ledger when checking a settled local run, supply its database connection to the checker.
+
+```bash
+docker compose exec -T \
+  -e PAYMENT_DATABASE_URL=postgresql://atomicstock:atomicstock@db:5432/atomicstock_payment \
+  app-1 npm run harness:inventory
+```
+
 ### Measured results
 
 | Check | Result for seed 101 |
 | --- | --- |
-| Sustained checkout | 5,000 orders attempted at a peak of 300 in flight. 500 byte-identical replays. Zero transport failures in the measured run. |
-| Exact concurrency | 5,000 measured in flight at the client and NGINX. The workload settled with same-key retries after burst transport failures. |
+| Tests and full acceptance | 22 tests passed locally and in GitHub Actions. The full timed acceptance command passed. |
+| Sustained checkout | 5,000 logical checkouts at a peak of 300 in flight. 500 byte-identical replays. Zero transport failures and 1.93 seconds p95 latency. |
+| Exact concurrency | 5,000 measured in flight at the client and NGINX. Zero transport failures. 283 same-key retries handled explicit `REQUEST_RETRY` responses. |
 | Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
 | Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
-| Real crash recovery | App-2 recovered the target order after app-1 was killed. Stock reached zero reserved units at the six-minute check and payments reconciled. |
+| Real crash recovery | App-2 confirmed the interrupted order in 31.3 seconds. At six minutes, reserved units were zero and payments reconciled with app-1 still down. |
 
-See [docs/verification.md](docs/verification.md) for the run details, including the exact burst failure count. The burst proves correct recovery under overload. Use the sustained run to judge normal throughput and latency.
+See [docs/verification.md](docs/verification.md) for run details. The burst verifies recovery under overload. Use the sustained run to judge normal throughput and latency.
 
 ## Repository layout
 
