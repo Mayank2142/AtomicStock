@@ -8,6 +8,7 @@ import { mockPayment, type MockOutcome } from '../harness/payment/service.js';
 import { checkoutApi, startCheckoutWorker } from '../src/checkout.js';
 import { connect } from '../src/db.js';
 import { service } from '../src/http.js';
+import { admissionWaitMs } from '../src/idempotency.js';
 import { migrate } from '../src/migrate.js';
 import { paymentClient, type PaymentClient } from '../src/payment.js';
 import { reservationApi } from '../src/reservations.js';
@@ -152,6 +153,31 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
     expect(new Set(responses.map((result) => result.body)).size).toBe(1);
     expect(await debits()).toBe(1);
   });
+
+  it('replays a slow in-flight checkout after the fresh-admission budget expires', async () => {
+    let holdReached!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { holdReached = resolve; });
+    const release = new Promise<void>((resolve) => { resume = resolve; });
+    pause = async () => { holdReached(); await release; };
+    const original = post(app1, 'slow-replay');
+    let duplicate: ReturnType<typeof post> | undefined;
+    try {
+      await Promise.race([paused, setTimeout(2_000).then(() => { throw new Error('Charge did not reach the failpoint'); })]);
+      duplicate = post(app2, 'slow-replay');
+      await setTimeout(admissionWaitMs + 500);
+      resume();
+      const [firstResult, replay] = await Promise.all([original, duplicate]);
+      expect(firstResult.statusCode).toBe(201);
+      expect(replay.statusCode).toBe(201);
+      expect(replay.rawPayload).toEqual(firstResult.rawPayload);
+      expect(await debits()).toBe(1);
+      expect(await counters()).toEqual({ available: 0, reserved: 0, sold: 1 });
+    } finally {
+      resume();
+      await Promise.all([original, duplicate]);
+    }
+  }, 15_000);
 
   it.each([
     ['timeout-debit', 'CONFIRMED', { available: 0, reserved: 0, sold: 1 }],

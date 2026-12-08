@@ -7,8 +7,8 @@
   <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
   <title>AtomicStock — The Everyday Edit</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=11">
-  <script type="module" src="/app.js?v=13"></script>
+  <link rel="stylesheet" href="/styles.css?v=12">
+  <script type="module" src="/app.js?v=14"></script>
 </head>
 <body>
   <svg class="icon-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -20,15 +20,12 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5h3.5"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5m-8 4.5L4 7.5m8 4.5v9m-4-15.75 8 4.5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 10 7-10 7V5Z"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.2a7 7 0 0 1 14 0V20"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 4.8-7 10.5-7 10.5S5 14.8 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></symbol>
   </svg>
   <a class="skip-link" href="#collection">Skip to products</a>
-  <div class="announcement">
-    <span><span class="signal" aria-hidden="true"></span> <span id="connection">Connecting to live inventory</span></span>
-    <button id="track-top" type="button">Track order <svg class="icon"><use href="#i-up-right"/></svg></button>
-  </div>
   <header class="site-header">
     <nav aria-label="Main navigation">
       <a href="#collection" data-category="all" aria-current="true">Shop</a>
@@ -37,6 +34,13 @@
     </nav>
     <a class="wordmark" href="/" aria-label="AtomicStock home"><img src="/assets/mark.svg" width="25" height="25" alt="">AtomicStock<span>.</span></a>
     <div class="header-actions">
+      <details id="store-info" class="store-info">
+        <summary aria-controls="store-info-panel"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg> Store info <svg class="icon disclosure-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></summary>
+        <div id="store-info-panel" class="announcement">
+          <span><span class="signal" aria-hidden="true"></span> <span id="connection">Connecting to live inventory</span></span>
+          <button id="track-top" type="button">Track order <svg class="icon" aria-hidden="true"><use href="#i-up-right"/></svg></button>
+        </div>
+      </details>
       <button class="icon-button" id="search-open" type="button" aria-label="Search products"><svg class="icon"><use href="#i-search"/></svg></button>
       <button class="account-button" id="account-open" type="button" aria-label="Sign in"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span id="account-label">Sign in</span></button>
       <button class="bag-button" id="bag-open" type="button" aria-label="Shopping bag, 0 items"><svg class="icon"><use href="#i-bag"/></svg><span class="bag-label">Bag</span><span id="bag-count">0</span></button>
@@ -55,9 +59,10 @@
     <button id="location-dismiss" class="icon-button" type="button" aria-label="Dismiss location prompt"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </section>
   <main>
-    <section class="hero-frame" aria-labelledby="hero-heading" data-tilt data-strength="3">
+    <section class="hero-frame" aria-labelledby="hero-heading">
       <div class="hero-stage">
         <div class="hero-photo"><img src="/assets/campaign.webp" alt="Model wearing an oat canvas jacket and espresso trousers against a red studio backdrop" fetchpriority="high" width="1500" height="1000"></div>
+        <div class="orbit-track" aria-hidden="true"></div>
         <div class="hero-copy">
           <p class="eyebrow hero-kicker"><span></span> The everyday edit</p>
           <h1 id="hero-heading">The everyday<br><em>uniform.</em></h1>
@@ -66,11 +71,18 @@
             <a class="button button-cream" href="#collection">Shop the collection <svg class="icon"><use href="#i-arrow"/></svg></a>
             <button id="film-open" class="button button-film" type="button"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg> Watch the lookbook</button>
           </div>
+          <div class="hero-look">
+            <button type="button" id="hero-product" class="hero-product" hidden>
+              <span><small>SHOP THE LOOK</small><strong></strong></span>
+              <span class="hero-product-icon"><svg class="icon" aria-hidden="true"><use href="#i-up-right"/></svg></span>
+            </button>
+          </div>
         </div>
-        <button type="button" id="hero-product" class="hero-product" aria-label="Shop the look: Canvas Chore Jacket" hidden>
-          <span><small>SHOP THE LOOK</small><strong>Canvas Chore Jacket</strong></span>
-          <span class="hero-product-icon"><svg class="icon"><use href="#i-up-right"/></svg></span>
-        </button>
+        <ul id="hero-orbit" class="hero-orbit" aria-label="Explore the everyday edit" aria-describedby="orbit-hint" aria-busy="true"></ul>
+      </div>
+      <div class="orbit-footer">
+        <p id="orbit-hint"><span class="orbit-star" aria-hidden="true">✳</span><span id="orbit-status" role="status">Curating the edit from live inventory…</span></p>
+        <button id="orbit-toggle" class="orbit-toggle" type="button" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause motion</span></button>
       </div>
     </section>
 
@@ -238,6 +250,6 @@
       <p id="account-message" class="location-result" role="status">Loading account…</p>
     </div>
   </dialog>
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 </body>
 </html>

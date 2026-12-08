@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { object, parseCart, type Cart } from './cart.js';
 import { transaction } from './db.js';
 import {
-  admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, KeyLocked, parseKey,
+  admissionWaitMs, admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, inFlightWaitMs, KeyLocked, parseKey,
   readReplay, response, retryResponse, send, type StoredResponse,
 } from './idempotency.js';
 import { changeStock, createHold, heldSlices, StockChanged } from './inventory.js';
@@ -19,11 +19,14 @@ async function reserve(
   waiting: () => boolean,
 ): Promise<StoredResponse> {
   const hash = fingerprint(cart);
-  const deadline = performance.now() + 8_000;
+  const startedAt = performance.now();
+  const inFlightDeadline = startedAt + inFlightWaitMs;
+  let deadline = startedAt + admissionWaitMs;
   let retryCount = 0;
   while (waiting() && performance.now() < deadline) {
     const stored = await readReplay(pool, operation, key, hash);
     if (stored && stored !== 'waiting') return stored;
+    if (stored === 'waiting') deadline = inFlightDeadline;
     if (!stored) {
       try {
         const created = await transaction(pool, async (client) => {
@@ -41,12 +44,14 @@ async function reserve(
         const code = errorCode(error);
         if (error instanceof StockChanged || code === '55P03' || code === '40P01' || code === '40001') {
           retryCount++;
-        } else if (!(error instanceof KeyLocked)) {
+        } else if (error instanceof KeyLocked) {
+          deadline = inFlightDeadline;
+        } else {
           throw error;
         }
       }
     }
-    await backoff();
+    await backoff(deadline === inFlightDeadline ? 100 : 25);
   }
   return retryResponse;
 }

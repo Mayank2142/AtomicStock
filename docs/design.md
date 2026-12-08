@@ -16,7 +16,7 @@ flowchart LR
     Payment --> Ledger[(Payment DB)]
 ```
 
-Both app replicas run an expiry loop and a checkout recovery worker. A stock row is keyed by SKU and fulfilment node. A reservation stores its expiry, frozen price, normalized cart, and exact stock slices. An order has one reservation, one saga, one payment identity, and at most one shipment per node. The replay table has a unique operation and idempotency key, a request fingerprint, and an immutable status and serialized response body.
+Both app replicas run an expiry loop and a checkout recovery worker. Compose migrates and seeds the catalog before serving traffic. A stock row is keyed by SKU and fulfilment node. A reservation stores its expiry, frozen price, normalized cart, and exact stock slices. An order has one reservation, one saga, one payment identity, and at most one shipment per node. The replay table has a unique operation and idempotency key, a request fingerprint, and an immutable HTTP status and serialized response body.
 
 ## Inventory and consistency
 
@@ -41,7 +41,7 @@ stateDiagram-v2
 
 | Failure | Recovery |
 | --- | --- |
-| A request repeats or loses the original reply | Read or wait on the same replay row. Return the stored response bytes. Replaying a saved `202` still returns `202` after the order settles. |
+| A request repeats or loses the original reply | Read or wait on the same replay row. When a key is already in flight, give it up to 40 seconds from request start, including the 30-second lease and time for a recovery pass. Polling releases its pool connection between reads. A saved `202` stays identical after the order settles. |
 | A replica dies after committing an order or sending a charge | The survivor claims the due saga after the lease expires. It looks up the existing payment identity and confirms only after verifying the debit. |
 | The provider times out | Keep stock held while looking up the outcome. Persist `VOID_PENDING` before requesting compensation. Release stock only after a verified decline or void. |
 | PostgreSQL drops an idle connection | The pool discards that client. A later request can use a remaining connection or establish a new one. |
@@ -55,3 +55,5 @@ Provider calls stay outside application transactions. The worker claims a lease 
 Plan at hold time. Start with a feasible nearest-node-per-line plan and search node subsets in increasing size. Prune using remaining capacity. Once smaller sizes are ruled out, use the shortest possible distance to prune more expensive subsets of the incumbent size. Prefer fewer shipments, then shorter total distance, then stable node IDs. A cutoff returns the best proven feasible plan. Persist the choice so the explanation matches the shipments. Replanning after payment, sharded counters, and stock replenishment are outside this build.
 
 The harness compares against an independent greedy baseline and reads stock, reservation, shipment, and ledger tables directly. It tests the last-unit race, expiry, exact replay, and survivor recovery after a real kill following a durable debit. The scarce-stock and abundant-stock scenarios measure contention and exercise payment outcomes independently of stock availability.
+
+The storefront uses the same inventory APIs as the harness. Firebase email and Google sign-in and Google Maps are optional browser integrations. The core demo can run locally through guest checkout and a default delivery destination. Account-scoped order authorization belongs to a production deployment.

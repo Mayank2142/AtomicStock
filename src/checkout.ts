@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { object, parseCart, type Cart } from './cart.js';
 import { transaction } from './db.js';
 import {
-  admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, KeyLocked,
+  admissionWaitMs, admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, inFlightWaitMs, KeyLocked,
   parseKey, readReplay, response, retryResponse, send, type StoredResponse,
 } from './idempotency.js';
 import { changeStock, claimReservation, createHold, heldSlices, StockChanged } from './inventory.js';
@@ -156,12 +156,15 @@ async function checkout(
   pool: Pool, input: Input, key: string, options: CheckoutOptions, waiting: () => boolean,
 ): Promise<StoredResponse> {
   const hash = fingerprint(input);
-  const deadline = performance.now() + 8_000;
+  const startedAt = performance.now();
+  const inFlightDeadline = startedAt + inFlightWaitMs;
+  let deadline = startedAt + admissionWaitMs;
   let changed = 0;
   let admitted = false;
   while (waiting() && performance.now() < deadline) {
     const stored = await readReplay(pool, operation, key, hash);
     if (stored && stored !== 'waiting') return stored;
+    if (stored === 'waiting') deadline = inFlightDeadline;
     if (!stored && !admitted) {
       let outcome;
       try {
@@ -174,16 +177,18 @@ async function checkout(
       } catch (error) {
         const code = errorCode(error);
         if (error instanceof StockChanged || code === '55P03' || code === '40P01' || code === '40001') changed++;
-        else if (!(error instanceof KeyLocked)) throw error;
+        else if (error instanceof KeyLocked) deadline = inFlightDeadline;
+        else throw error;
       }
       if (outcome && 'result' in outcome) return outcome.result;
       if (outcome && 'order' in outcome) {
         admitted = true;
+        deadline = inFlightDeadline;
         await ownRequest(pool, outcome.order, options);
         continue;
       }
     }
-    await backoff();
+    await backoff(deadline === inFlightDeadline ? 100 : 25);
   }
   return retryResponse;
 }

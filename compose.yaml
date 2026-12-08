@@ -6,7 +6,7 @@ x-runtime: &runtime
 x-app: &app
   <<: *runtime
   depends_on:
-    migrate:
+    seed:
       condition: service_completed_successfully
     payment:
       condition: service_healthy
@@ -53,6 +53,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  seed:
+    <<: *runtime
+    command: ["node", "dist/harness/seed.js", "--if-empty", "--seed=${ATOMICSTOCK_SEED:-101}"]
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   payment:
     <<: *runtime

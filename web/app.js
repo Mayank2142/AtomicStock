@@ -47,6 +47,7 @@ const cart = new Map();
 const pageSize = 12;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const tiltMotion = matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+const compactOrbit = matchMedia('(max-width: 759px)');
 const reveal = new IntersectionObserver((entries, observer) => {
   for (const entry of entries) {
     if (!entry.isIntersecting) continue;
@@ -68,6 +69,11 @@ let trackingId;
 let previewId;
 let toastTimer;
 let lastAddedId;
+
+const orbit = {
+  cards: [], geometry: null, phase: .025, frame: 0, previousTime: 0,
+  visible: false, hovered: false, paused: false,
+};
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -98,7 +104,8 @@ function quantityButton(symbol, label, className) {
 }
 
 async function api(path, options) {
-  const res = await fetch(path, { ...options, cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  const timeout = options?.method === 'POST' ? 45_000 : 12_000;
+  const res = await fetch(path, { ...options, cache: 'no-store', signal: AbortSignal.timeout(timeout) });
   const data = await res.json();
   return { res, data };
 }
@@ -140,6 +147,173 @@ function attachTilt(target, touchPreview = false) {
       target.style.removeProperty('--ry');
     });
   }
+}
+
+// One animation loop, with cached geometry. No catalog reads or layout reads per frame.
+function orbitPoint(progress, geometry) {
+  const { left, top, width, height, radius } = geometry;
+  const horizontal = width - 2 * radius;
+  const vertical = height - 2 * radius;
+  const arc = Math.PI * radius / 2;
+  let distance = progress * geometry.perimeter;
+  const segments = [horizontal, arc, vertical, arc, horizontal, arc, vertical, arc];
+  let segment = 0;
+  while (segment < 7 && distance > segments[segment]) distance -= segments[segment++];
+  const right = left + width;
+  const bottom = top + height;
+  if (segment === 0) return [left + radius + distance, top];
+  if (segment === 2) return [right, top + radius + distance];
+  if (segment === 4) return [right - radius - distance, bottom];
+  if (segment === 6) return [left, bottom - radius - distance];
+  const angle = (segment - 3) * Math.PI / 4 + distance / radius;
+  const cx = segment < 4 ? right - radius : left + radius;
+  const cy = segment === 1 || segment === 7 ? top + radius : bottom - radius;
+  return [cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius];
+}
+
+function positionOrbit() {
+  if (!orbit.geometry || compactOrbit.matches) return;
+  for (const [index, card] of orbit.cards.entries()) {
+    const progress = (orbit.phase + index / orbit.cards.length) % 1;
+    const [x, y] = orbitPoint(progress, orbit.geometry);
+    const angle = reducedMotion.matches ? 0 : Math.sin(progress * Math.PI * 2) * 4;
+    card.style.transform = `translate3d(${(x - orbit.geometry.cardWidth / 2).toFixed(2)}px, ${(y - orbit.geometry.cardHeight / 2).toFixed(2)}px, 0) rotateZ(${angle.toFixed(2)}deg) rotateY(${(angle * 1.5).toFixed(2)}deg)`;
+  }
+}
+
+function orbitTick(time) {
+  const elapsed = orbit.previousTime ? Math.min((time - orbit.previousTime) / 1000, .05) : 0;
+  orbit.previousTime = time;
+  orbit.phase = (orbit.phase + elapsed * 11 / orbit.geometry.perimeter) % 1;
+  positionOrbit();
+  orbit.frame = requestAnimationFrame(orbitTick);
+}
+
+function syncOrbitMotion() {
+  const staticLayout = reducedMotion.matches || compactOrbit.matches;
+  const shouldPlay = orbit.cards.length && orbit.geometry && !staticLayout && orbit.visible
+    && !document.hidden && !orbit.paused && !orbit.hovered
+    && !el('hero-orbit').contains(document.activeElement) && !document.querySelector('dialog[open]');
+  if (!shouldPlay && orbit.frame) {
+    cancelAnimationFrame(orbit.frame);
+    orbit.frame = 0;
+    orbit.previousTime = 0;
+  } else if (shouldPlay && !orbit.frame) {
+    orbit.previousTime = 0;
+    orbit.frame = requestAnimationFrame(orbitTick);
+  }
+  const hero = document.querySelector('.hero-frame');
+  hero.classList.toggle('is-motion-paused', !shouldPlay);
+  hero.dataset.motion = staticLayout ? 'static' : shouldPlay ? 'running' : 'paused';
+  const toggle = el('orbit-toggle');
+  toggle.hidden = !orbit.cards.length || staticLayout;
+  toggle.setAttribute('aria-pressed', String(orbit.paused));
+  toggle.querySelector('span').textContent = orbit.paused ? 'Resume motion' : 'Pause motion';
+  toggle.querySelector('use').setAttribute('href', orbit.paused ? '#i-play' : '#i-pause');
+}
+
+function layoutOrbit() {
+  if (orbit.cards.length && !compactOrbit.matches) {
+    const stage = document.querySelector('.hero-stage');
+    const cardWidth = orbit.cards[0].offsetWidth;
+    const cardHeight = Math.max(...orbit.cards.map((card) => card.offsetHeight));
+    const left = cardWidth / 2 + 25;
+    const top = cardHeight / 2 + 24;
+    const width = Math.max(1, stage.clientWidth - left * 2);
+    const height = Math.max(1, stage.clientHeight - top * 2);
+    const copy = document.querySelector('.hero-copy');
+    // Keep rounded corners outside the copy, including the rotating cards' edges.
+    const clearance = Math.min(copy.offsetLeft - cardWidth - 25, copy.offsetTop - cardHeight - 24);
+    const radius = Math.min(84, width / 4, height / 4, Math.max(6, clearance * 2 - 14));
+    orbit.geometry = { left, top, width, height, radius, cardWidth, cardHeight,
+      perimeter: 2 * (width + height - 4 * radius) + 2 * Math.PI * radius };
+    const track = document.querySelector('.orbit-track');
+    track.style.inset = `${top}px ${left}px`;
+    track.style.borderRadius = radius + 'px';
+    positionOrbit();
+  }
+  syncOrbitMotion();
+}
+
+function orbitCard(item) {
+  const entry = node('li', '', 'orbit-item');
+  entry.dataset.sku = item.skuId;
+  entry.dataset.strength = '9';
+  const card = node('div', '', 'orbit-card');
+  const preview = node('button', '', 'orbit-preview');
+  preview.type = 'button';
+  preview.setAttribute('aria-label', 'View ' + item.name + ', ' + item.skuId);
+  preview.onclick = () => openProduct(items.find((product) => product.skuId === item.skuId) ?? item);
+  const image = photo(item, true);
+  image.width = 240;
+  image.height = 211;
+  const info = node('span', '', 'orbit-info');
+  info.append(node('span', item.name, 'orbit-name'));
+  if (Number.isFinite(item.unitPrice)) info.append(node('span', money(item.unitPrice, item.currency), 'orbit-price'));
+  preview.append(image, info);
+  const stockKnown = Number.isFinite(item.sellable);
+  const stock = node('span', !stockKnown ? 'Inventory unavailable' : item.sellable === 0 ? 'Sold out'
+    : item.sellable <= 5 ? 'Only ' + item.sellable + ' left' : item.sellable + ' available', 'orbit-stock');
+  stock.classList.toggle('is-low', stockKnown && item.sellable <= 5);
+  const add = quantityButton('+', 'Add ' + item.name + ' to bag', 'quick-add orbit-add');
+  add.dataset.add = item.skuId;
+  add.onclick = () => {
+    const current = items.find((product) => product.skuId === item.skuId);
+    if (current && changeQuantity(current, 1)) notifyAdded(current);
+  };
+  card.append(preview, add, stock);
+  entry.append(card);
+  entry.addEventListener('pointerenter', (event) => {
+    if (event.pointerType === 'touch') return;
+    orbit.hovered = true;
+    syncOrbitMotion();
+  });
+  entry.addEventListener('pointerleave', () => {
+    orbit.hovered = false;
+    syncOrbitMotion();
+  });
+  attachTilt(entry);
+  return entry;
+}
+
+function renderOrbit() {
+  const list = el('hero-orbit');
+  const focused = document.activeElement;
+  const focusedId = list.contains(focused) ? focused.closest('[data-sku]')?.dataset.sku : undefined;
+  const wasAdd = focused?.hasAttribute('data-add');
+  const scrollLeft = list.scrollLeft;
+  // One live SKU per existing style, rather than repeating the 50-SKU catalog.
+  const seen = new Set();
+  const featured = loadState === 'ready' ? items.filter((item) => {
+    if (seen.has(item.photo)) return false;
+    seen.add(item.photo);
+    return true;
+  }).slice(0, styles.length) : [];
+  orbit.cards = featured.map(orbitCard);
+  orbit.hovered = false;
+  list.replaceChildren(...orbit.cards);
+  list.scrollLeft = scrollLeft;
+  list.setAttribute('aria-busy', String(loadState === 'loading'));
+  el('orbit-status').textContent = loadState === 'failed' ? 'The edit will return when live inventory reconnects.'
+    : loadState === 'loading' ? 'Curating the edit from live inventory…'
+    : !featured.length ? 'A new edit is on its way. Check back soon.'
+    : compactOrbit.matches ? 'Swipe to explore. Tap a piece to make it yours.'
+    : 'An edit in motion. Explore a piece, make it yours.';
+  const heroProduct = el('hero-product');
+  const look = featured.find((item) => item.photo === 'chore') ?? featured[0];
+  heroProduct.hidden = !look;
+  heroProduct.onclick = look ? () => openProduct(look) : null;
+  if (look) {
+    heroProduct.querySelector('strong').textContent = look.name;
+    heroProduct.setAttribute('aria-label', 'Shop the look: ' + look.name);
+  }
+  layoutOrbit();
+  if (focusedId) {
+    const entry = orbit.cards.find((card) => card.dataset.sku === focusedId);
+    (entry?.querySelector(wasAdd ? '[data-add]' : '.orbit-preview')
+      ?? document.querySelector('.hero-actions a')).focus({ preventScroll: true });
+  }
+  updateAddButtons();
 }
 
 function save() {
@@ -184,10 +358,10 @@ function notifyAdded(item) {
     toast.hidden = true;
     openDialog('bag-dialog');
   };
-  content.append(icon('i-check'), node('p', message), view);
+  content.append(icon('check'), node('p', message), view);
   toast.replaceChildren(content);
   toast.hidden = false;
-  el('bag-added').replaceChildren(icon('i-check'), node('span', message));
+  el('bag-added').replaceChildren(icon('check'), node('span', message));
   el('bag-added').hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -202,7 +376,8 @@ const itemCount = () => [...cart.values()].reduce((sum, line) => sum + line.qty,
 const locked = () => busy || Boolean(hold || pending);
 
 function canAdd(item, count = itemCount()) {
-  return !locked() && item && (cart.get(item.skuId)?.qty ?? 0) < Math.min(item.sellable, 500) && count < 2000;
+  return loadState === 'ready' && !locked() && item && Number.isFinite(item.unitPrice) && Number.isFinite(item.sellable)
+    && (cart.get(item.skuId)?.qty ?? 0) < Math.min(item.sellable, 500) && count < 2000;
 }
 
 function changeQuantity(item, delta) {
@@ -222,6 +397,7 @@ function openDialog(id) {
     if (other !== dialog) other.close();
   }
   if (!dialog.open) dialog.showModal();
+  syncOrbitMotion();
 }
 
 setupAccount(el, configuration, openDialog);
@@ -328,13 +504,25 @@ function renderCatalog() {
 function updateAddButtons() {
   const count = itemCount();
   for (const button of document.querySelectorAll('[data-add]')) {
-    button.disabled = !canAdd(items.find((item) => item.skuId === button.dataset.add), count);
+    const item = items.find((item) => item.skuId === button.dataset.add);
+    const quantity = cart.get(button.dataset.add)?.qty ?? 0;
+    button.disabled = !canAdd(item, count);
+    button.classList.toggle('is-added', quantity > 0);
+    const label = !item ? 'Inventory unavailable' : loadState !== 'ready' ? item.name + ': inventory unavailable'
+      : item.sellable === 0 ? item.name + ': sold out'
+      : locked() ? item.name + ': review your current bag'
+      : quantity ? `${item.name}: ${quantity} in bag. Add one more` : 'Add ' + item.name + ' to bag';
+    button.setAttribute('aria-label', label);
+    button.title = label;
   }
   const preview = el('preview-add');
   if (preview) {
     const item = items.find((product) => product.skuId === previewId);
     preview.disabled = !canAdd(item, count);
-    preview.textContent = locked() ? 'Review your current bag' : item?.sellable ? 'Add to bag' : 'Sold out';
+    const quantity = cart.get(previewId)?.qty ?? 0;
+    preview.textContent = loadState !== 'ready' ? 'Inventory unavailable' : locked() ? 'Review your current bag'
+      : !item?.sellable ? 'Sold out' : !canAdd(item, count) ? 'Bag limit reached'
+      : quantity ? `Add another · ${quantity} in bag` : 'Add to bag';
   }
 }
 
@@ -392,7 +580,7 @@ function renderBag() {
     const shop = node('a', 'Explore the collection', 'button button-outline');
     shop.href = '#collection';
     shop.onclick = () => el('bag-dialog').close();
-    empty.append(icon('i-bag'), node('p', 'Your bag is empty.'), shop);
+    empty.append(icon('bag'), node('p', 'Your bag is empty.'), shop);
     lines.push(empty);
   }
   el('cart').replaceChildren(...lines);
@@ -451,7 +639,7 @@ async function refresh() {
     loadState = 'failed';
     el('connection').textContent = 'Inventory connection unavailable';
   }
-  el('hero-product').hidden = !items.some((item) => item.skuId === 'SKU-01');
+  renderOrbit();
   renderCatalog();
   renderBag();
 }
@@ -568,6 +756,7 @@ function setCategory(next) {
 for (const button of document.querySelectorAll('[data-close]')) button.onclick = () => button.closest('dialog').close();
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', syncOrbitMotion);
 }
 for (const button of document.querySelectorAll('[data-filter]')) button.onclick = () => setCategory(button.dataset.filter);
 for (const link of document.querySelectorAll('[data-category]')) {
@@ -576,9 +765,37 @@ for (const link of document.querySelectorAll('[data-category]')) {
     setCategory(link.dataset.category);
   };
 }
-attachTilt(document.querySelector('.hero-frame'));
 attachTilt(el('product-detail'), true);
-el('hero-product').onclick = () => openProduct(items.find((item) => item.skuId === 'SKU-01'));
+el('orbit-toggle').onclick = () => {
+  orbit.paused = !orbit.paused;
+  syncOrbitMotion();
+};
+el('hero-orbit').addEventListener('focusin', syncOrbitMotion);
+el('hero-orbit').addEventListener('focusout', () => queueMicrotask(syncOrbitMotion));
+new ResizeObserver(layoutOrbit).observe(document.querySelector('.hero-stage'));
+new IntersectionObserver(([entry]) => {
+  orbit.visible = entry.isIntersecting;
+  syncOrbitMotion();
+}, { threshold: .05 }).observe(document.querySelector('.hero-stage'));
+const dialogObserver = new MutationObserver(syncOrbitMotion);
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialogObserver.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+}
+compactOrbit.addEventListener('change', () => {
+  if (orbit.cards.length) {
+    el('orbit-status').textContent = compactOrbit.matches ? 'Swipe to explore. Tap a piece to make it yours.'
+      : 'An edit in motion. Explore a piece, make it yours.';
+  }
+  layoutOrbit();
+});
+reducedMotion.addEventListener('change', () => {
+  if (reducedMotion.matches) orbit.phase = .025;
+  layoutOrbit();
+});
+document.addEventListener('visibilitychange', () => {
+  syncOrbitMotion();
+  if (document.hidden) setFilmPlaying(false);
+});
 el('search-open').onclick = () => {
   el('search').focus({ preventScroll: true });
   el('search').scrollIntoView({ block: 'center' });
@@ -591,7 +808,23 @@ el('more').onclick = () => {
   el('catalog').children[previousLimit]?.querySelector('button')?.focus({ preventScroll: true });
 };
 el('bag-open').onclick = () => openDialog('bag-dialog');
-el('track-top').onclick = el('track-footer').onclick = () => openTracking();
+const storeInfo = el('store-info');
+document.addEventListener('click', (event) => {
+  if (storeInfo.open && !storeInfo.contains(event.target)) storeInfo.open = false;
+});
+storeInfo.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !storeInfo.open) return;
+  storeInfo.open = false;
+  storeInfo.querySelector('summary').focus();
+  event.preventDefault();
+  event.stopPropagation();
+});
+el('track-top').onclick = () => {
+  storeInfo.open = false;
+  storeInfo.querySelector('summary').focus({ preventScroll: true });
+  openTracking();
+};
+el('track-footer').onclick = () => openTracking();
 el('reserve').onclick = () => submit('reservations');
 el('checkout').onclick = () => submit('checkout');
 el('reset').onclick = () => {

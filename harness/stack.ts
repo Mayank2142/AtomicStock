@@ -7,7 +7,7 @@ const execute = promisify(execFile);
 
 export function isolatedStack(label: 'crash' | 'load', overlay?: string) {
   const project = `atomicstock-${label}-${randomBytes(4).toString('hex')}`;
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     ATOMICSTOCK_HTTP_PORT: '0',
     ATOMICSTOCK_DB_PORT: '0',
@@ -23,8 +23,9 @@ export function isolatedStack(label: 'crash' | 'load', overlay?: string) {
   return {
     project, compose,
     async start(seed: number) {
+      env.ATOMICSTOCK_SEED = String(seed);
       await compose('up', '--build', '-d', '--wait', '--wait-timeout', '90');
-      const seeded = await compose('exec', '-T', 'app-1', 'node', 'dist/harness/seed.js', `--seed=${seed}`);
+      const seeded = await compose('logs', '--no-color', '--no-log-prefix', 'seed');
       const base = `http://${await compose('port', 'nginx', '8080')}`;
       const pg = await compose('port', 'db', '5432');
       return {

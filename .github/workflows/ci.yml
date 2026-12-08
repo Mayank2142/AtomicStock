@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_acceptance:
+        description: Run the exact concurrency and replica-kill acceptance suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,3 +45,6 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run harness:allocation -- --seed=101
+      - run: npm run harness:load -- --seed=102 --count=40 --concurrency=8
+      - if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_acceptance }}
+        run: npm run harness:all -- --seed=101 --production --exact

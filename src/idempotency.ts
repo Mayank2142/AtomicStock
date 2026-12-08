@@ -47,6 +47,8 @@ export function databaseUnavailable(error: unknown): boolean {
 export class KeyLocked extends Error {}
 
 export const retryResponse = response(503, { code: 'REQUEST_RETRY' });
+export const admissionWaitMs = 8_000;
+export const inFlightWaitMs = 40_000;
 
 export async function readReplay(
   pool: Pool,
@@ -96,6 +98,6 @@ export async function completeKey(
   `, [operation, key, result.statusCode, result.body]);
 }
 
-export async function backoff(): Promise<void> {
-  await setTimeout(25 + Math.floor(Math.random() * 50));
+export async function backoff(minimumMs = 25): Promise<void> {
+  await setTimeout(minimumMs + Math.floor(Math.random() * minimumMs * 2));
 }
