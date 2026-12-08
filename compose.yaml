@@ -1,0 +1,89 @@
+x-runtime: &runtime
+  image: atomicstock:local
+  build: .
+  init: true
+
+x-app: &app
+  <<: *runtime
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    payment:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+    interval: 2s
+    timeout: 2s
+    retries: 20
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://atomicstock:atomicstock@db:5432/atomicstock
+  PAYMENT_URL: http://payment:3000
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: atomicstock
+      POSTGRES_PASSWORD: atomicstock
+      POSTGRES_DB: atomicstock
+    ports:
+      - "127.0.0.1:${ATOMICSTOCK_DB_PORT:-54329}:5432"
+    volumes:
+      - stock-data:/var/lib/postgresql/data
+      - ./docker/postgres/10-payment.sql:/docker-entrypoint-initdb.d/10-payment.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U atomicstock -d atomicstock"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  migrate:
+    <<: *runtime
+    command: ["node", "dist/src/migrate.js"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+
+  payment:
+    <<: *runtime
+    command: ["node", "dist/harness/payment/main.js"]
+    environment:
+      APP_ID: payment
+      DATABASE_URL: postgresql://atomicstock:atomicstock@db:5432/atomicstock_payment
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  app-1:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP_ID: app-1
+
+  app-2:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP_ID: app-2
+
+  nginx:
+    image: nginx:alpine
+    depends_on:
+      app-1:
+        condition: service_healthy
+      app-2:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${ATOMICSTOCK_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+
+volumes:
+  stock-data:
