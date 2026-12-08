@@ -11,6 +11,7 @@
     "db:migrate": "node dist/src/migrate.js",
     "db:seed": "node dist/harness/seed.js",
     "payment:start": "node dist/harness/payment/main.js",
+    "harness:inventory": "node dist/harness/check.js",
     "test": "vitest run"
   },
   "dependencies": {

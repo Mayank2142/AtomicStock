@@ -1,0 +1,161 @@
+import { randomBytes } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
+import type { FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { inventoryViolations } from '../harness/check.js';
+import { connect, transaction } from '../src/db.js';
+import { service } from '../src/http.js';
+import { admitKey, fingerprint } from '../src/idempotency.js';
+import { changeStock, claimReservation, StockChanged } from '../src/inventory.js';
+import { migrate } from '../src/migrate.js';
+import { reapExpired, reservationApi, startReaper } from '../src/reservations.js';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const schema = `reservation_test_${randomBytes(6).toString('hex')}`;
+const cart = (skuId: string, qty = 1) => ({ lines: [{ skuId, qty }], destination: { lat: 0, lon: 0 } });
+
+describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed replicas', () => {
+  let admin: Pool;
+  let first: Pool;
+  let second: Pool;
+  let app1: FastifyInstance;
+  let app2: FastifyInstance;
+
+  function post(app: FastifyInstance, key: string, value = cart('A')) {
+    return app.inject({
+      method: 'POST', url: '/reservations', headers: { 'idempotency-key': key }, payload: { cart: value },
+    });
+  }
+
+  async function available(skuId: string): Promise<number> {
+    const { rows: [stock] } = await first.query<{ available: number }>(
+      'SELECT available FROM stock WHERE sku_id = $1', [skuId],
+    );
+    return stock.available;
+  }
+
+  beforeAll(async () => {
+    admin = connect(databaseUrl, 2);
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    const url = new URL(databaseUrl!);
+    url.searchParams.set('options', `-csearch_path=${schema}`);
+    first = connect(url.href, 4);
+    second = connect(url.href, 4);
+    await migrate(first);
+    app1 = service('test-1', async () => true);
+    app2 = service('test-2', async () => true);
+    reservationApi(app1, first);
+    reservationApi(app2, second);
+  });
+
+  beforeEach(async () => {
+    await first.query(`
+      TRUNCATE idempotency_keys, reservation_lines, reservations, stock, skus, fulfilment_nodes;
+      INSERT INTO skus VALUES ('A', 10), ('B', 25), ('LOW', 20);
+      INSERT INTO fulfilment_nodes VALUES ('N', 0, 0);
+      INSERT INTO stock (sku_id, node_id, initial, safety_stock, available)
+      VALUES ('A', 'N', 1, 0, 1), ('B', 'N', 3, 0, 3), ('LOW', 'N', 2, 3, 2);
+    `);
+  });
+
+  afterAll(async () => {
+    await Promise.all([app1?.close(), app2?.close()]);
+    await Promise.all([first?.end(), second?.end()]);
+    if (admin) {
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    }
+  });
+
+  it('holds the last unit once across replicas and replays the same bytes', async () => {
+    const results = await Promise.all([post(app1, 'one'), post(app2, 'two')]);
+    expect(results.map((result) => result.statusCode).sort()).toEqual([201, 409]);
+    const winner = results[0].statusCode === 201 ? 0 : 1;
+    expect((await post(app2, winner === 0 ? 'one' : 'two')).rawPayload)
+      .toEqual(results[winner].rawPayload);
+    expect(await available('A')).toBe(0);
+    expect(await inventoryViolations(first)).toEqual([]);
+  });
+
+  it('rejects online sales below the configured safety target', async () => {
+    const result = await post(app1, 'below-floor', cart('LOW'));
+    expect(result.statusCode).toBe(409);
+    expect(result.json()).toEqual({ code: 'OUT_OF_STOCK' });
+    expect(await available('LOW')).toBe(2);
+  });
+
+  it('rolls back a first stock mutation when a later slice cannot be held', async () => {
+    await expect(transaction(first, (client) => changeStock(client, [
+      { skuId: 'A', nodeId: 'N', qty: 1 }, { skuId: 'B', nodeId: 'N', qty: 4 },
+    ], 'hold'))).rejects.toBeInstanceOf(StockChanged);
+    expect(await available('A')).toBe(1);
+    expect(await available('B')).toBe(3);
+  });
+
+  it('releases expired stock in background reapers without another HTTP call', async () => {
+    const expired = await post(app1, 'expiry');
+    expect(expired.statusCode).toBe(201);
+    await first.query("UPDATE reservations SET expires_at = clock_timestamp() - interval '1 second'");
+    const stop1 = startReaper(app1, first, 25);
+    const stop2 = startReaper(app2, second, 25);
+    try {
+      await expect.poll(() => available('A')).toBe(1);
+      expect(await inventoryViolations(first)).toEqual([]);
+    } finally {
+      await Promise.all([stop1(), stop2()]);
+    }
+  });
+
+  it('checks expiry after the claim lock and preserves stock already owned by checkout', async () => {
+    const pending = (await post(app1, 'claim-after-expiry')).json<{ reservationId: string }>();
+    const owner = await first.connect();
+    try {
+      await owner.query('BEGIN');
+      await owner.query('SELECT id FROM reservations WHERE id = $1 FOR UPDATE', [pending.reservationId]);
+      const claim = transaction(second, (client) => claimReservation(client, pending.reservationId));
+      await owner.query("UPDATE reservations SET expires_at = clock_timestamp() - interval '1 second'");
+      expect(await reapExpired(first)).toBe(0);
+      await owner.query('COMMIT');
+      expect(await claim).toEqual({ result: { statusCode: 409, body: '{"code":"RESERVATION_EXPIRED"}' } });
+    } finally {
+      await owner.query('ROLLBACK').finally(() => owner.release());
+    }
+    expect(await reapExpired(first)).toBe(1);
+    const live = (await post(app1, 'live')).json<{ reservationId: string }>();
+    expect(await transaction(second, (client) => claimReservation(client, live.reservationId)))
+      .toHaveProperty('hold.id', live.reservationId);
+    await first.query("UPDATE reservations SET expires_at = clock_timestamp() - interval '1 second'");
+    expect(await reapExpired(first)).toBe(0);
+    expect(await available('A')).toBe(0);
+  });
+
+  it('admits unrelated work during a duplicate storm and recovers a rolled-back key', async () => {
+    const owner = await first.connect();
+    try {
+      await owner.query('BEGIN');
+      expect(await admitKey(owner, 'reserve', 'storm', fingerprint(cart('A')))).toBe(true);
+      const duplicates = Array.from({ length: 32 }, (_, index) =>
+        post(index % 2 ? app1 : app2, 'storm'),
+      );
+      await setTimeout(120);
+      expect((await post(app2, 'unrelated', cart('B'))).statusCode).toBe(201);
+      await owner.query('ROLLBACK');
+      const results = await Promise.all(duplicates);
+      expect(new Set(results.map((result) => result.statusCode))).toEqual(new Set([201]));
+      expect(new Set(results.map((result) => result.body)).size).toBe(1);
+      expect((await post(app1, 'storm', cart('B'))).statusCode).toBe(422);
+      expect(await inventoryViolations(first)).toEqual([]);
+    } finally {
+      await owner.query('ROLLBACK').finally(() => owner.release());
+    }
+  });
+
+  it('detects a missing stock hold even when the stock row satisfies its checks', async () => {
+    expect((await post(app1, 'broken')).statusCode).toBe(201);
+    await first.query("UPDATE stock SET available = initial, reserved = 0 WHERE sku_id = 'A'");
+    expect(await inventoryViolations(first)).toEqual([
+      { sku_id: 'A', node_id: 'N', reserved: 0, held: '1' },
+    ]);
+  });
+});
