@@ -51,7 +51,8 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
 
   beforeEach(async () => {
     await first.query(`
-      TRUNCATE idempotency_keys, reservation_lines, reservations, stock, skus, fulfilment_nodes;
+      TRUNCATE shipment_lines, shipments, orders, idempotency_keys, reservation_lines, reservations,
+        stock, skus, fulfilment_nodes;
       INSERT INTO skus VALUES ('A', 10), ('B', 25), ('LOW', 20);
       INSERT INTO fulfilment_nodes VALUES ('N', 0, 0);
       INSERT INTO stock (sku_id, node_id, initial, safety_stock, available)

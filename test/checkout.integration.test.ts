@@ -1,0 +1,192 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
+import type { FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mockPayment, type MockOutcome } from '../harness/payment/service.js';
+import { checkoutApi, startCheckoutWorker } from '../src/checkout.js';
+import { connect } from '../src/db.js';
+import { service } from '../src/http.js';
+import { migrate } from '../src/migrate.js';
+import { paymentClient, type PaymentClient } from '../src/payment.js';
+import { reservationApi } from '../src/reservations.js';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const runId = randomBytes(6).toString('hex');
+const appSchema = `checkout_test_${runId}`;
+const paymentSchema = `payment_test_${runId}`;
+const cart = { lines: [{ skuId: 'A', qty: 1 }], destination: { lat: 0, lon: 0 } };
+
+function makePool(schema: string) {
+  const url = new URL(databaseUrl!);
+  url.searchParams.set('options', `-csearch_path=${schema}`);
+  return connect(url.href, 8);
+}
+
+describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real payment HTTP service', () => {
+  let admin: Pool;
+  let first: Pool;
+  let second: Pool;
+  let ledger: Pool;
+  let paymentApp: FastifyInstance;
+  let app1: FastifyInstance;
+  let app2: FastifyInstance;
+  let payment: PaymentClient;
+  let scenario: MockOutcome;
+  let pause: (() => Promise<void>) | undefined;
+
+  beforeAll(async () => {
+    admin = connect(databaseUrl, 2);
+    await admin.query(`CREATE SCHEMA ${appSchema}; CREATE SCHEMA ${paymentSchema}`);
+    first = makePool(appSchema);
+    second = makePool(appSchema);
+    ledger = makePool(paymentSchema);
+    await migrate(first);
+    await migrate(ledger, 'harness/payment/migrations');
+    paymentApp = mockPayment(ledger, 'testing-payment', () => scenario, 1_200);
+    payment = paymentClient(await paymentApp.listen({ host: '127.0.0.1', port: 0 }), 700);
+    app1 = service('test-1', async () => true);
+    app2 = service('test-2', async () => true);
+    checkoutApi(app1, first, { owner: 'test-1', payment, afterDebit: async () => pause?.() });
+    checkoutApi(app2, second, { owner: 'test-2', payment });
+    reservationApi(app1, first);
+  });
+
+  beforeEach(async () => {
+    scenario = 'charge';
+    pause = undefined;
+    await first.query(`
+      TRUNCATE shipment_lines, shipments, orders, idempotency_keys, reservation_lines, reservations,
+        stock, skus, fulfilment_nodes;
+      INSERT INTO skus VALUES ('A', 375);
+      INSERT INTO fulfilment_nodes VALUES ('N', 0, 0);
+      INSERT INTO stock (sku_id, node_id, initial, safety_stock, available) VALUES ('A', 'N', 1, 0, 1);
+    `);
+    await ledger.query('TRUNCATE ledger, payments');
+  });
+
+  afterAll(async () => {
+    await Promise.all([app1?.close(), app2?.close(), paymentApp?.close()]);
+    await Promise.all([first?.end(), second?.end(), ledger?.end()]);
+    if (admin) {
+      await admin.query(`DROP SCHEMA IF EXISTS ${appSchema}, ${paymentSchema} CASCADE`);
+      await admin.end();
+    }
+  });
+
+  function post(app: FastifyInstance, key: string, payload: object = { cart }) {
+    return app.inject({ method: 'POST', url: '/checkout', payload, headers: { 'idempotency-key': key } });
+  }
+
+  async function state(id: string) {
+    return (await app2.inject({ method: 'GET', url: `/orders/${id}` })).json<{
+      status: string; settledBy: string; shipments: unknown[];
+    }>();
+  }
+
+  async function counters() {
+    const { rows: [row] } = await first.query('SELECT available, reserved, sold FROM stock');
+    return row;
+  }
+
+  async function debits() {
+    const { rows: [row] } = await ledger.query<{ total: number }>(
+      "SELECT count(*)::integer AS total FROM ledger WHERE kind = 'DEBIT'",
+    );
+    return row.total;
+  }
+
+  it('confirms only one of two last-unit checkouts and replays the winning bytes', async () => {
+    const results = await Promise.all([post(app1, 'first'), post(app2, 'second')]);
+    expect(results.map((result) => result.statusCode).sort()).toEqual([201, 409]);
+    const winner = results[0].statusCode === 201 ? 0 : 1;
+    const id = results[winner].json<{ orderId: string }>().orderId;
+    expect((await state(id)).shipments).toEqual([{ nodeId: 'N', lines: [{ skuId: 'A', qty: 1 }] }]);
+    expect((await post(app2, winner === 0 ? 'first' : 'second')).rawPayload).toEqual(results[winner].rawPayload);
+    expect(await counters()).toEqual({ available: 0, reserved: 0, sold: 1 });
+    expect(await debits()).toBe(1);
+  });
+
+  it('releases an existing reservation on decline and never creates a shipment', async () => {
+    scenario = 'decline';
+    const held = await app1.inject({
+      method: 'POST', url: '/reservations', headers: { 'idempotency-key': 'hold' }, payload: { cart },
+    });
+    expect(held.statusCode).toBe(201);
+    const payload = { reservationId: held.json<{ reservationId: string }>().reservationId };
+    const result = await post(app2, 'decline', payload);
+    expect(result.statusCode).toBe(402);
+    expect((await state(result.json<{ orderId: string }>().orderId)).shipments).toEqual([]);
+    expect(await counters()).toEqual({ available: 1, reserved: 0, sold: 0 });
+    expect(await debits()).toBe(0);
+  });
+
+  it('runs one same-key operation even with concurrent requests through both replicas', async () => {
+    const responses = await Promise.all(Array.from({ length: 24 }, (_, i) => post(i % 2 ? app1 : app2, 'same-key')));
+    expect(new Set(responses.map((result) => result.statusCode))).toEqual(new Set([201]));
+    expect(new Set(responses.map((result) => result.body)).size).toBe(1);
+    expect(await debits()).toBe(1);
+  });
+
+  it.each([
+    ['timeout-debit', 'CONFIRMED', { available: 0, reserved: 0, sold: 1 }],
+    ['timeout-empty', 'FAILED_VOIDED', { available: 1, reserved: 0, sold: 0 }],
+  ] as const)('reconciles %s and preserves the original 202', async (outcome, status, expected) => {
+    scenario = outcome;
+    const stop = startCheckoutWorker(app2, second, { owner: 'test-2', payment }, 25);
+    try {
+      const result = await post(app1, 'unknown');
+      expect(result.statusCode).toBe(202);
+      const { orderId } = result.json<{ orderId: string }>();
+      expect(await counters()).toEqual({ available: 0, reserved: 1, sold: 0 });
+      await expect.poll(async () => (await state(orderId)).status, { timeout: 4_000 }).toBe(status);
+      const replay = await post(app2, 'unknown');
+      expect(replay.statusCode).toBe(202);
+      expect(replay.rawPayload).toEqual(result.rawPayload);
+      expect(await counters()).toEqual(expected);
+    } finally {
+      await stop();
+    }
+  });
+
+  it('rejects takeover while leased and returns the survivor result to the stale HTTP owner', async () => {
+    let resume!: () => void;
+    let mark!: () => void;
+    const paused = new Promise<void>((resolve) => { mark = resolve; });
+    const release = new Promise<void>((resolve) => { resume = resolve; });
+    pause = async () => { mark(); await release; };
+    const original = post(app1, 'owner-paused');
+    const stop = startCheckoutWorker(app2, second, { owner: 'test-2', payment }, 25);
+    try {
+      await Promise.race([paused, setTimeout(2_000).then(() => { throw new Error('Charge never reached the failpoint'); })]);
+      const { rows: [order] } = await first.query<{ id: string }>('SELECT id FROM orders');
+      await setTimeout(150);
+      const pending = await state(order.id);
+      expect(pending.status).toBe('PAYMENT_PENDING');
+      await first.query(`
+        UPDATE orders SET next_attempt_at = clock_timestamp(), lease_expires_at = clock_timestamp()
+      `);
+      await expect.poll(async () => (await state(order.id)).settledBy).toBe('test-2');
+      resume();
+      const result = await original;
+      expect(result.statusCode).toBe(201);
+      expect((await post(app2, 'owner-paused')).rawPayload).toEqual(result.rawPayload);
+      expect(await debits()).toBe(1);
+    } finally {
+      resume();
+      await Promise.all([stop(), original]);
+    }
+  });
+
+  it('prevents a delayed debit after the provider commits a void tombstone', async () => {
+    scenario = 'delay-debit';
+    const id = randomUUID();
+    const money = { amount: 375, currency: 'USD' };
+    const delayed = payment.charge(id, money);
+    expect((await payment.void(id, money))?.status).toBe('VOIDED');
+    await delayed;
+    await setTimeout(750);
+    expect((await payment.lookup(id))?.status).toBe('VOIDED');
+    expect(await debits()).toBe(0);
+  });
+});

@@ -14,5 +14,6 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node migrations ./migrations
+COPY --chown=node:node harness/payment/migrations ./harness/payment/migrations
 USER node
 CMD ["node", "dist/src/main.js"]

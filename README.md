@@ -25,6 +25,16 @@ docker compose exec app-1 npm run harness:inventory
 
 A successful response includes the reservation ID and expiry. Reusing the same key and normalized cart replays that response. The expiry loop releases an unclaimed hold after five minutes.
 
+## Check out
+
+```sh
+curl -X POST http://127.0.0.1:8080/checkout \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: checkout-1' \
+  -d '{"reservationId":"<id returned by POST /reservations>"}'
+```
+
+Direct checkout accepts the same `{ "cart": ... }` payload as reservations. A stored `202 PAYMENT_UNKNOWN` includes an order ID. Follow the latest state with `GET /orders/<orderId>`. The original key continues to replay the same `202`.
+
 ## Verify locally
 
 ```sh
