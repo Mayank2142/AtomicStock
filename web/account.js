@@ -9,6 +9,12 @@ const errors = {
   'auth/password-does-not-meet-requirements': 'Choose a longer password with a mix of letters, numbers, and symbols.',
   'auth/too-many-requests': 'Too many attempts. Wait a moment and try again.',
   'auth/network-request-failed': 'Could not connect to Firebase. Try again.',
+  'auth/popup-blocked': 'Allow pop-ups for this site to continue with Google, or sign in with email.',
+  'auth/popup-closed-by-user': 'Google sign-in was closed. You can try again.',
+  'auth/operation-not-allowed': 'This sign-in method needs to be enabled in Firebase Authentication.',
+  'auth/unauthorized-domain': 'This website needs to be added to the authorized domains in Firebase Authentication.',
+  'auth/auth-domain-config-required': 'Set the Firebase Authentication domain for Google sign-in.',
+  'auth/account-exists-with-different-credential': 'This email already has an account. Use its original sign-in method.',
 };
 
 export function setupAccount(el, configuration, openDialog) {
@@ -54,7 +60,7 @@ export function setupAccount(el, configuration, openDialog) {
     const config = (await configuration).firebase;
     const local = ['localhost', '127.0.0.1'].includes(location.hostname);
     if (!config || (config.emulator && !local)) {
-      message('Email sign-in is unavailable until Firebase Authentication is configured for this storefront.');
+      message('Sign-in is unavailable until Firebase Authentication is configured for this storefront.');
       return;
     }
     const { emulator, ...options } = config;
@@ -64,7 +70,8 @@ export function setupAccount(el, configuration, openDialog) {
         import(sdkBase + 'firebase-auth.js'),
       ]);
       sdk = modules[1];
-      auth = sdk.getAuth(modules[0].initializeApp(options));
+      const app = modules[0].initializeApp(emulator ? { ...options, authDomain: location.host } : options);
+      auth = sdk.getAuth(app);
       if (emulator) {
         sdk.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
         el('account-mode').textContent = 'Local Firebase test mode. Email action links appear in the emulator log.';
@@ -101,6 +108,13 @@ export function setupAccount(el, configuration, openDialog) {
   };
   dialog.addEventListener('close', () => { password.value = ''; });
   for (const button of modeButtons) button.onclick = () => selectMode(button.dataset.authMode);
+  el('account-google').onclick = () => void run(async () => {
+    const provider = new sdk.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await sdk.signInWithPopup(auth, provider);
+    password.value = '';
+    return 'Signed in with Google.';
+  });
   el('account-form').onsubmit = (event) => {
     event.preventDefault();
     const address = email.value.trim();

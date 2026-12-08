@@ -1,4 +1,5 @@
 export const defaultDelivery = { point: { lat: 12.97, lon: 77.59 }, label: 'Bengaluru demo location' };
+const promptKey = 'atomicstock-location-prompt';
 
 function validPoint(lat, lon) {
   return Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180
@@ -30,6 +31,19 @@ function googlePoint(point) {
   return { lat: point.lat, lng: point.lon };
 }
 
+function deviceLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) {
+      resolve(null);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      const point = validPoint(coords.latitude, coords.longitude);
+      resolve(point ? { point, accuracy: Math.ceil(coords.accuracy) } : null);
+    }, () => resolve(null), { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+  });
+}
+
 function loadGoogleMaps(key) {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
@@ -55,12 +69,51 @@ function loadGoogleMaps(key) {
 
 export function setupDelivery(el, configuration, getCurrent, onSelect) {
   const dialog = el('delivery-dialog');
+  const prompt = el('location-prompt');
+  const startupButton = el('startup-geolocate');
+  const startupStatus = el('location-prompt-status');
   let draft;
   let version = 0;
+  let startupVersion = 0;
+  let locationRequest;
+  let promptState;
   let mapsRequest;
   let map;
   let marker;
   let geocoder;
+
+  try { promptState = sessionStorage.getItem(promptKey); } catch { /* Session storage can be unavailable. */ }
+
+  function rememberPrompt(state) {
+    promptState = state;
+    try { sessionStorage.setItem(promptKey, state); } catch { /* Keep the in-page state. */ }
+  }
+
+  function getLocation() {
+    locationRequest ??= deviceLocation().catch(() => null).finally(() => { locationRequest = undefined; });
+    return locationRequest;
+  }
+
+  function hidePrompt() {
+    startupVersion++;
+    prompt.hidden = true;
+  }
+
+  async function askForLocation() {
+    const request = ++startupVersion;
+    rememberPrompt('asked');
+    startupButton.disabled = true;
+    startupStatus.textContent = 'Allow location access in your browser to set your delivery pin.';
+    const result = await getLocation();
+    startupButton.disabled = false;
+    if (request !== startupVersion) return;
+    if (!result) {
+      startupStatus.textContent = 'Location is unavailable. You can choose a delivery pin on the map.';
+      return;
+    }
+    if (onSelect({ point: result.point, label: 'Current location' })) hidePrompt();
+    else startupStatus.textContent = 'Finish your current reservation or checkout before changing the delivery location.';
+  }
 
   function message(text = '') {
     el('location-result').hidden = !text;
@@ -87,9 +140,11 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     if (point) select(point, 'Google Maps pin', 'Map pin selected. Check it before saving.', false);
   }
 
-  el('delivery-open').onclick = async () => {
+  async function openPicker() {
     const current = getCurrent();
     const request = ++version;
+    startupVersion++;
+    startupStatus.textContent = 'Choose a delivery pin, or share your current location.';
     draft = undefined;
     el('pin-form').reset();
     el('address-search').reset();
@@ -98,7 +153,7 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     el('map-load').disabled = false;
     el('maps-open').textContent = 'Open Google Maps';
     el('maps-open').href = 'https://www.google.com/maps/search/?api=1&query='
-      + encodeURIComponent(current === defaultDelivery ? 'Bengaluru' : current.point.lat + ',' + current.point.lon);
+      + encodeURIComponent(current.label === defaultDelivery.label ? 'Bengaluru' : current.point.lat + ',' + current.point.lon);
     message();
     dialog.showModal();
     if (map) {
@@ -107,6 +162,14 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     }
     const { maps } = await configuration;
     if (request === version && dialog.open) el('map-load').hidden = !maps || Boolean(map);
+  }
+
+  el('delivery-open').onclick = openPicker;
+  el('startup-pick-location').onclick = openPicker;
+  startupButton.onclick = askForLocation;
+  el('location-dismiss').onclick = () => {
+    rememberPrompt('dismissed');
+    hidePrompt();
   };
 
   dialog.addEventListener('close', () => { version++; });
@@ -177,31 +240,33 @@ export function setupDelivery(el, configuration, getCurrent, onSelect) {
     select(point, 'Google Maps pin', 'Pin found at ' + point.lat + ', ' + point.lon + '. Check the pin before saving.');
   };
 
-  el('geolocate').onclick = () => {
-    if (!navigator.geolocation) {
-      message('Device location is unavailable. Choose a pin in Google Maps.');
-      return;
-    }
+  el('geolocate').onclick = async () => {
     const request = ++version;
     el('geolocate').disabled = true;
     message('Getting your location…');
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      el('geolocate').disabled = false;
-      if (request !== version || !dialog.open) return;
-      const point = validPoint(coords.latitude, coords.longitude);
-      if (point) {
-        select(point, 'Current location',
-          'Estimated accuracy: ' + Math.ceil(coords.accuracy) + ' m. Check the pin before saving.');
-      }
-    }, () => {
-      el('geolocate').disabled = false;
-      if (request === version && dialog.open) message('Could not get your location. Choose a pin in Google Maps instead.');
-    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+    const result = await getLocation();
+    el('geolocate').disabled = false;
+    if (request !== version || !dialog.open) return;
+    if (!result) {
+      message('Could not get your location. Choose a pin in Google Maps instead.');
+      return;
+    }
+    select(result.point, 'Current location', 'Estimated accuracy: ' + result.accuracy + ' m. Check the pin before saving.');
   };
 
   el('delivery-confirm').onclick = () => {
     if (!draft) return;
-    onSelect(draft);
+    if (!onSelect(draft)) {
+      message('Finish your current reservation or checkout before changing the delivery location.');
+      return;
+    }
+    hidePrompt();
     dialog.close();
+  };
+
+  return function startLocationPrompt() {
+    if (getCurrent().label !== defaultDelivery.label || promptState === 'dismissed') return;
+    prompt.hidden = false;
+    if (promptState !== 'asked') void askForLocation();
   };
 }

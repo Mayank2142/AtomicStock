@@ -503,3 +503,28 @@ dialog::backdrop { background: #190c13a6; animation: fade-in .24s both; }
 #profile-email { display: block; overflow-wrap: anywhere; }
 #account-profile .location-actions { margin-block: 9px; }
 #account-signout { margin-top: 10px; }
+
+.location-prompt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: clamp(7px, 1.4vw, 15px);
+  margin: 0 var(--gutter) 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  background: #eee7dc;
+}
+.location-prompt > .icon { color: var(--wine); }
+.location-prompt-copy strong { font-size: .9rem; }
+.location-prompt-copy p { margin: 1px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.35; }
+.location-prompt-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.location-prompt-actions .button { min-height: 42px; font-size: .8rem; padding-inline: 11px; }
+.google-signin { background: #fffaf5; }
+.account-email-divider { display: flex; align-items: center; gap: 9px; margin: 15px 0; color: var(--muted); font-size: .77rem; }
+.account-email-divider::before, .account-email-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+@media (max-width: 700px) {
+  .location-prompt { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .location-prompt-actions { grid-column: 2 / -1; grid-row: 2; }
+  #location-dismiss { grid-column: 3; grid-row: 1; }
+}

@@ -7,8 +7,8 @@
   <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
   <title>AtomicStock — The Everyday Edit</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=10">
-  <script type="module" src="/app.js?v=10"></script>
+  <link rel="stylesheet" href="/styles.css?v=11">
+  <script type="module" src="/app.js?v=12"></script>
 </head>
 <body>
   <svg class="icon-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -42,6 +42,18 @@
       <button class="bag-button" id="bag-open" type="button" aria-label="Shopping bag, 0 items"><svg class="icon"><use href="#i-bag"/></svg><span class="bag-label">Bag</span><span id="bag-count">0</span></button>
     </div>
   </header>
+  <section id="location-prompt" class="location-prompt" aria-labelledby="location-prompt-title" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg>
+    <div class="location-prompt-copy">
+      <strong id="location-prompt-title">Use your current location?</strong>
+      <p id="location-prompt-status" role="status">Set a delivery pin for your order.</p>
+    </div>
+    <div class="location-prompt-actions">
+      <button id="startup-geolocate" class="button button-primary" type="button">Use my location</button>
+      <button id="startup-pick-location" class="button button-outline" type="button">Choose on a map</button>
+    </div>
+    <button id="location-dismiss" class="icon-button" type="button" aria-label="Dismiss location prompt"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </section>
   <main>
     <section class="hero-frame" aria-labelledby="hero-heading" data-tilt data-strength="3">
       <div class="hero-stage">
@@ -199,6 +211,8 @@
     <div class="shop-dialog-body">
       <p id="account-mode" class="field-help" hidden></p>
       <div id="account-guest" hidden>
+        <button class="button button-outline form-primary google-signin" id="account-google" type="button">Continue with Google</button>
+        <p class="account-email-divider">Or use email</p>
         <div class="account-modes" role="group" aria-label="Account actions">
           <button class="button button-outline" type="button" data-auth-mode="signin" aria-pressed="true">Sign in</button>
           <button class="button button-outline" type="button" data-auth-mode="signup" aria-pressed="false">Create account</button>

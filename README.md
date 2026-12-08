@@ -55,13 +55,13 @@ The bag keeps its items, delivery pin, hold, and last checkout in browser sessio
 
 #### Google Maps delivery
 
-The delivery dialog can open Google Maps to review a pin and accept copied coordinates or a full Google Maps pin link. It also offers browser geolocation on request. Configure a website-restricted `GOOGLE_MAPS_BROWSER_KEY` and a JavaScript map ID as `GOOGLE_MAPS_MAP_ID` in the local `.env` to enable the interactive map. Enable Maps JavaScript API and Geocoding API in the associated Google Cloud project for map pin selection and address search. Recreate the Compose services after changing configuration.
+On the first load of a shopping session, the storefront asks for browser location permission if a delivery point has yet to be set. A visitor can dismiss the prompt or choose a pin manually. Geolocation requires HTTPS or a trusted loopback origin. The delivery dialog can open Google Maps to review a pin and accept copied coordinates or a full Google Maps pin link. Configure a website-restricted `GOOGLE_MAPS_BROWSER_KEY` and a JavaScript map ID as `GOOGLE_MAPS_MAP_ID` in the local `.env` to enable the interactive map. Enable Maps JavaScript API and Geocoding API in the associated Google Cloud project for map pin selection and address search. Recreate the Compose services after changing configuration.
 
 See [Maps JavaScript API setup](https://developers.google.com/maps/documentation/javascript/get-api-key) and [Maps URLs](https://developers.google.com/maps/documentation/urls/get-started).
 
-#### Firebase email accounts
+#### Firebase accounts
 
-Create a Firebase web app and enable the Email/Password provider in Firebase Authentication. Add the storefront host to Firebase's authorized domains for email actions. Configure the public web app values in the local `.env` and recreate Compose.
+Create a Firebase web app and enable the Google and Email/Password providers in Firebase Authentication. Add the storefront host to Firebase's authorized domains for the Google sign-in popup and email actions. Configure the public web app values in the local `.env` and recreate Compose.
 
 ```dotenv
 FIREBASE_AUTH_EMULATOR=0
@@ -71,11 +71,11 @@ FIREBASE_PROJECT_ID=
 FIREBASE_WEB_APP_ID=
 ```
 
-The account dialog supports email/password sign-up, sign-in, verification and password reset. Firebase manages the storefront account session. Keep admin credentials and service account keys outside storefront configuration. The local storefront accepts guest checkout and order lookup by order ID for the inventory harness.
+The account dialog supports Google sign-in, email/password sign-up and sign-in, email verification, and password reset. Firebase manages the storefront account session. Keep admin credentials and service account keys outside storefront configuration. The local storefront accepts guest checkout and order lookup by order ID for the inventory harness.
 
-To try the account flows locally, run `firebase emulators:start --only auth --project demo-atomicstock` with the Firebase CLI and start Compose with `FIREBASE_AUTH_EMULATOR=1`. The emulator prints verification and password-reset links in its terminal.
+To try the account flows locally, run `firebase emulators:start --only auth --project demo-atomicstock` with the Firebase CLI and start Compose with `FIREBASE_AUTH_EMULATOR=1`. The emulator uses a test Google account chooser and prints verification and password-reset links in its terminal.
 
-See [Firebase email authentication](https://firebase.google.com/docs/auth/web/password-auth) and the [Authentication emulator](https://firebase.google.com/docs/emulator-suite/connect_auth).
+See [Firebase Google sign-in](https://firebase.google.com/docs/auth/web/google-signin), [Firebase email authentication](https://firebase.google.com/docs/auth/web/password-auth), and the [Authentication emulator](https://firebase.google.com/docs/emulator-suite/connect_auth).
 
 ## Novelty and design decisions
 

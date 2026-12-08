@@ -1,5 +1,5 @@
-import { setupAccount } from './account.js?v=1';
-import { defaultDelivery, setupDelivery } from './delivery.js?v=1';
+import { setupAccount } from './account.js?v=3';
+import { defaultDelivery, setupDelivery } from './delivery.js?v=2';
 
 const el = (id) => document.getElementById(id);
 const configuration = fetch('/storefront-config', { signal: AbortSignal.timeout(8000) })
@@ -225,11 +225,12 @@ function openDialog(id) {
 }
 
 setupAccount(el, configuration, openDialog);
-setupDelivery(el, configuration, () => delivery, (selection) => {
-  if (locked()) return;
+const startLocationPrompt = setupDelivery(el, configuration, () => delivery, (selection) => {
+  if (locked()) return false;
   delivery = selection;
   save();
   renderBag();
+  return true;
 });
 
 const filmDialog = el('film-dialog');
@@ -608,5 +609,6 @@ el('lookup').onsubmit = (event) => {
 };
 restore();
 renderBag();
+if (!locked()) startLocationPrompt();
 setInterval(updateHoldTimer, 1000);
 void refresh();
