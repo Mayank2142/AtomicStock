@@ -217,8 +217,9 @@ try {
   await writeFile(join(journal, 'requests.ndjson'), jobs.map((job) => JSON.stringify(job)).join('\n') + '\n');
   if (exact) {
     await Promise.all(Array.from({ length: concurrency }, async () => {
-      const ready = await http(base, '/healthz');
-      assert.equal(ready.status, 200);
+      // Warm the client-to-proxy sockets without sending health traffic to the app replicas.
+      const warmed = await http(base, '/_connection_warmup');
+      assert.equal(warmed.status, 404);
     }));
   }
 

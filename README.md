@@ -69,7 +69,7 @@ npm run harness:all -- --seed=101 --production
 npm run harness:load -- --seed=101 --exact
 ```
 
-Each load run takes its own deterministic seed and writes a request journal, raw responses, and measured summary under `harness/results/`. The sustained run sends 5,000 logical checkouts through a bounded worker pool. The exact run warms all client connections and measures the peak separately through NGINX. The exact check exits nonzero if the measured peak falls short of 5,000.
+Each load run takes its own deterministic seed and writes a request journal, raw responses, and measured summary under `harness/results/`. The sustained run sends 5,000 logical checkouts through a bounded worker pool. The exact run warms client connections at NGINX before sending checkout traffic, then measures the checkout peak from both sides. The exact check exits nonzero if the measured peak falls short of 5,000.
 
 ## Known limits
 
