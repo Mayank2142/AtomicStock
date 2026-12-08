@@ -25,7 +25,7 @@ const sellDown = process.argv.includes('--sell-down');
 assert(Number(exact) + Number(abundant) + Number(sellDown) <= 1, 'Choose one load mode');
 const seed = option('seed', 101, 0, 0xffff_ffff);
 const forcedDemand = sellDown ? fixture(seed).stock.flatMap((row) =>
-  Array<string>(Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
+  Array<string>(3 * Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
 const count = sellDown ? forcedDemand.length : option('count', 5_000, 1, 5_000);
 const concurrency = exact ? count : Math.min(count, option('concurrency', 300, 1, 500));
 const replayCount = Math.min(count, 500);
@@ -40,6 +40,11 @@ let randomState = seed;
 function pick(max: number) {
   randomState = (Math.imul(randomState, 1_664_525) + 1_013_904_223) >>> 0;
   return Math.floor((randomState / 2 ** 32) * max);
+}
+
+for (let i = forcedDemand.length - 1; i > 0; i--) {
+  const other = pick(i + 1);
+  [forcedDemand[i], forcedDemand[other]] = [forcedDemand[other], forcedDemand[i]];
 }
 
 const jobs = Array.from({ length: count }, (_, index): Job => {
@@ -312,6 +317,7 @@ try {
   if (sellDown) assert.equal(report.sold, report.sellable, 'Forced-success sales must reach the safety floor');
   if (abundant && count >= 500) {
     for (const status of [201, 202, 402]) assert(statuses[status] > 0, `Abundant stock did not exercise HTTP ${status}`);
+    assert.equal(statuses[409] ?? 0, 0, 'Checkout reported a stock-out on the abundant fixture');
   }
 } finally {
   agent.destroy();
