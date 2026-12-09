@@ -117,7 +117,7 @@ An unclaimed reservation expires after five minutes. A reservation in checkout b
 
 ## API
 
-Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. A cart supports up to 50 input lines, 500 units per SKU after merging, and 2,000 units total. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server prices new holds and checkouts in INR and freezes the amount in integer paise. Existing reservations and orders retain their original amount and currency.
+Both write routes require a distinct `Idempotency-Key` per logical operation. Keys contain 1–128 letters, digits, dots, underscores, colons, or hyphens. A cart supports up to 50 input lines, 500 units per SKU after merging, and 2,000 units total. Quantities must be positive integers. Duplicate SKU lines are merged before hashing and allocation. The server prices new holds and checkouts in INR and freezes the amount in integer paise. Totals above 2,147,483,647 paise return `422 AMOUNT_LIMIT` before stock is held. Existing reservations and orders retain their original amount and currency.
 
 | Route | Request or result |
 | --- | --- |
@@ -225,13 +225,13 @@ docker compose exec -T \
 
 | Check | Result for seed 101 |
 | --- | --- |
-| Tests | 33 passed, including the worked expiry, safety-stock, and W2 examples, and a same-key checkout that replayed after waiting beyond eight seconds. |
-| Sustained checkout | 5,000 logical checkouts at a peak of 300 in flight. 500 byte-identical replays, zero transport failures, and 2.71 seconds p95 latency. |
-| Exact concurrency | Both the client and NGINX measured 5,500 concurrent checkouts. All logical requests completed after 3,030 same-key retries, and all 500 replays matched. |
+| Tests | 42 passed. Coverage includes reservation expiry, safety floors, duplicate requests, price and stock limits, malformed payment replies, and saga recovery. |
+| Sustained checkout | 5,000 logical checkouts at a peak of 300 in flight. 500 byte-identical replays, zero transport failures, and 2.12 seconds p95 latency. |
+| Exact concurrency | Both the client and NGINX measured 5,500 concurrent checkouts. All logical requests completed and all 500 replays matched. |
 | Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
-| Abundant stock | 5,000 checkouts exercised successful, declined, and unknown payments. All 252 unknown payments resolved to confirmation or verified compensation. |
+| Abundant stock | 5,000 checkouts exercised successful, declined, and unknown payments. All 246 unknown payments resolved to confirmation or verified compensation. |
 | Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
-| Combined burst and crash | NGINX measured 5,100 concurrent checkouts. App-1 exited with 2,509 still in flight. App-2 confirmed the interrupted paid order after 42 seconds. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
+| Combined burst and crash | NGINX measured 5,100 concurrent checkouts. App-1 exited with 2,513 still in flight. App-2 confirmed the interrupted paid order after about 35 seconds. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
 
 See [docs/verification.md](docs/verification.md) for run details. The burst verifies recovery under overload. Use the sustained run to judge normal throughput and latency.
 
