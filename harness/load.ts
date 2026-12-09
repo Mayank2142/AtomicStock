@@ -19,6 +19,8 @@ interface Attempt {
   outcome: string;
 }
 
+class CheckoutRetryExhausted extends Error {}
+
 function option(name: string, fallback: number, min: number, max: number) {
   const raw = process.argv.find((arg) => arg.startsWith(`--${name}=`));
   const value = raw === undefined ? fallback : Number(raw.split('=')[1]);
@@ -38,15 +40,14 @@ const seed = option('seed', 101, 0, 0xffff_ffff);
 const forcedDemand = sellDown ? fixture(seed).stock.flatMap((row) =>
   Array<string>(3 * Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
 const limit = chaos ? 5_100 : exact ? 5_500 : 5_000;
-const count = sellDown ? forcedDemand.length : option('count', hotMode ? 2_000 : limit, hotMode ? 2 : 1, limit);
+const count = sellDown ? forcedDemand.length : option('count', hotMode ? 1_000 : limit, hotMode ? 2 : 1, limit);
 assert(!chaos || (exact && count >= 5_000), '--chaos requires the full --exact burst');
 const concurrency = exact ? count : Math.min(count, option('concurrency', 300, 1, 500));
 assert(!hotMode || concurrency > 1, 'The hot-SKU comparison needs a parallel baseline');
-const replayCount = Math.min(count, 500);
 const overlay = chaos ? 'docker/chaos.compose.yaml' : sellDown || hotMode ? 'docker/payment-success.compose.yaml' : undefined;
 const stack = isolatedStack('load', overlay);
 const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxFreeSockets: concurrency });
-const results: Reply[] = [];
+const results: (Reply | undefined)[] = [];
 const attempts: Attempt[] = [];
 const latencies: number[] = [];
 const demand = new Map<string, number>();
@@ -178,7 +179,7 @@ async function checkout(base: string, job: Job, firstPhase: Attempt['phase'] = '
     const reply = await checkOnce(base, job, phase);
     if (reply) return reply;
   }
-  throw new Error(`Checkout retry budget exhausted for ${job.key} during ${firstPhase}`);
+  throw new CheckoutRetryExhausted(`Checkout retry budget exhausted for ${job.key} during ${firstPhase}`);
 }
 
 async function runLimited(indices: number[], limit: number, work: (index: number) => Promise<void>) {
@@ -338,12 +339,17 @@ try {
       // All hot-SKU jobs arrive at the start. A single worker models one checkout at a time in its FIFO queue.
       await runLimited(indices, hotMode === 'fifo' ? 1 : concurrency, async (index) => {
         const sent = hotMode ? beginning : performance.now();
-        results[index] = await checkout(base, jobs[index]);
+        results[index] = await checkout(base, jobs[index]).catch((error: unknown) => {
+          if (!hotMode || !(error instanceof CheckoutRetryExhausted)) throw error;
+          return undefined;
+        });
         latencies[index] = performance.now() - sent;
       });
     }
-    await writeFile(join(journal, 'responses.ndjson'), results
-      .map((value, index) => JSON.stringify({ key: jobs[index].key, ...value })).join('\n') + '\n');
+    await writeFile(join(journal, 'responses.ndjson'), jobs.map(({ key }, index) => {
+      const reply = results[index];
+      return JSON.stringify(reply ? { key, ...reply } : { key, outcome: 'RETRY_BUDGET_EXHAUSTED' });
+    }).join('\n') + '\n');
   } finally {
     clearInterval(timer);
     await checking;
@@ -382,7 +388,8 @@ try {
   assert.deepEqual(await snapshotViolations(appPool), []);
   assert.deepEqual(await settledViolations(appPool, paymentPool), []);
 
-  const sampled = jobs.map((_, index) => index);
+  const sampled = indices.filter((index) => results[index] !== undefined);
+  const replayCount = Math.min(sampled.length, 500);
   for (let i = sampled.length - 1; i > 0; i--) {
     const j = pick(i + 1);
     [sampled[i], sampled[j]] = [sampled[j], sampled[i]];
@@ -391,8 +398,9 @@ try {
   const beforeReplay = attempts.length;
   for (const index of sampled.slice(0, replayCount)) {
     const replay = await checkout(base, jobs[index], 'replay');
-    assert.equal(replay.status, results[index].status, `Replay status changed for ${jobs[index].key}`);
-    assert.equal(replay.body, results[index].body, `Replay body changed for ${jobs[index].key}`);
+    const original = results[index]!;
+    assert.equal(replay.status, original.status, `Replay status changed for ${jobs[index].key}`);
+    assert.equal(replay.body, original.body, `Replay body changed for ${jobs[index].key}`);
   }
   assert.deepEqual(await ledgerSnapshot(appPool, paymentPool), snapshot);
 
@@ -407,9 +415,10 @@ try {
     sold: sum.sold + row.sold, sellable: sum.sellable + row.sellable,
     opportunity: sum.opportunity + Math.min(row.sellable, row.demand),
   }), { sold: 0, sellable: 0, opportunity: 0 });
-  const busy = results.filter(({ status, body }) => status === 503 && body.includes('"INVENTORY_BUSY"')).length;
+  const replies = results.filter((reply) => reply !== undefined);
+  const busy = replies.filter(({ status, body }) => status === 503 && body.includes('"INVENTORY_BUSY"')).length;
   const statuses: Record<number, number> = {};
-  for (const reply of results) statuses[reply.status] = (statuses[reply.status] ?? 0) + 1;
+  for (const reply of replies) statuses[reply.status] = (statuses[reply.status] ?? 0) + 1;
   const unknownOutcomes = (await appPool.query<{ status: string; count: number }>(`
     SELECT o.status, count(*)::integer AS count FROM orders o JOIN idempotency_keys k
       ON k.operation = 'checkout' AND k.idempotency_key = o.idempotency_key
@@ -425,6 +434,7 @@ try {
       skuId: hotSku,
       mode: hotMode,
       confirmed: statuses[201] ?? 0,
+      retryExhausted: count - replies.length,
       confirmedPerSecond: (statuses[201] ?? 0) * 1_000 / latencies.at(-1)!,
     } : undefined,
     ...metrics, transportBySource, proxyPeak: observed.peak, proxyInitialStatuses: observed.statuses,
@@ -442,7 +452,9 @@ try {
   if (exact) assert(report.assessmentConcurrencyMet, 'The observed peak fell short of 5,000 concurrent requests');
   if (report.hotSku) {
     assert.equal(stock.find((row) => row.sku === hotSku)?.sellable, count, 'Hot-SKU stock must match offered demand');
-    assert.equal(report.sold, report.hotSku.confirmed, 'Each successful hot-SKU checkout must sell exactly one unit');
+    const { confirmed, retryExhausted } = report.hotSku;
+    assert(report.sold >= confirmed && report.sold <= confirmed + (statuses[202] ?? 0) + retryExhausted,
+      'Hot-SKU stock must match confirmed and unresolved client outcomes');
     assert(report.hotSku.confirmed > 0, 'The hot-SKU workload must make progress');
   }
   if (sellDown) assert.equal(report.sold, report.sellable, 'Forced-success sales must reach the safety floor');

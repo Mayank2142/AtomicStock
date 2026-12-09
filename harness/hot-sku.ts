@@ -18,7 +18,7 @@ interface LoadReport {
   replayCount: number;
   proxyPeak: number;
   journal: string;
-  hotSku: { skuId: string; mode: Mode; confirmed: number; confirmedPerSecond: number };
+  hotSku: { skuId: string; mode: Mode; confirmed: number; retryExhausted: number; confirmedPerSecond: number };
 }
 
 const options = process.argv.slice(2);

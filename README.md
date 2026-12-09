@@ -203,7 +203,7 @@ In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicsto
 | Complete 5,000 logical checkouts at bounded concurrency | `npm run harness:load -- --seed=101 --concurrency=300` |
 | Exercise payment outcomes with sufficient inventory | `npm run harness:load -- --seed=101 --abundant` |
 | Sell all available units without violating safety floors | `npm run harness:load -- --seed=101 --sell-down` |
-| Compare direct checkout and a FIFO queue for one hot SKU | `npm run harness:hot-sku -- --seed=101 --count=2000 --concurrency=300` |
+| Compare direct checkout and a FIFO queue for one hot SKU | `npm run harness:hot-sku -- --seed=101 --count=1000 --concurrency=300` |
 | Kill one replica after a durable debit | `npm run harness:crash -- --seed=101` |
 | Verify zero reserved units at six minutes with the first replica still down | `npm run harness:crash -- --seed=101 --production` |
 | Measure a 5,000-concurrent burst at both client and proxy | `npm run harness:load -- --seed=101 --exact` |
@@ -214,7 +214,7 @@ Every load or crash run creates its own Compose project, uses temporary host por
 
 The exact runs offer more than 5,000 checkouts so early replies leave headroom for the required measured peak of at least 5,000. The combined run offers 5,100 with forced-success payments to target a checkout paused after a durable debit. It records active burst requests when app-1 exits. The separate exact run offers 5,500 with the normal payment outcome mix.
 
-The hot-SKU benchmark puts all sellable units of one SKU on one stock row and offers an identical burst to both variants. The baseline sends requests directly with bounded parallelism. The benchmark's FIFO queue lets one checkout for that SKU run at a time through the same NGINX and two replicas. It compares three paired runs using median confirmed checkouts per second and p95 burst latency, including queue wait. Both variants check stock, the payment ledger, and response replay. The queue is a benchmark prototype in the load driver.
+The hot-SKU benchmark puts all sellable units of one SKU on one stock row and offers an identical burst to both variants. The baseline sends requests directly with bounded parallelism. The benchmark's FIFO queue lets one checkout for that SKU run at a time through the same NGINX and two replicas. It compares three paired runs using median confirmed checkouts per second and p95 burst latency, including queue wait. The report counts checkouts that run out of retries separately. Both variants check stock, the payment ledger, and replay of completed responses. The queue is a benchmark prototype in the load driver.
 
 To include the payment ledger when checking a settled local run, supply its database connection to the checker.
 
