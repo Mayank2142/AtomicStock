@@ -331,7 +331,7 @@ img { display: block; max-width: 100%; }
 .product-image-button img { width: 100%; height: 100%; object-fit: cover; transition: transform .6s var(--ease); }
 .product-image-button:is(:hover,:focus-visible) img, .is-tilting .product-image-button img { transform: scale(1.055); }
 .product-chip { position: absolute; top: 10px; left: 10px; padding: 4px 8px; background: #faf4ec; color: #593830; font-size: .62rem; font-weight: 700; letter-spacing: .05em; transform: translateZ(20px); pointer-events: none; }
-.quick-add { position: absolute; bottom: 9px; right: 9px; display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #fff5ec; border-radius: 50%; background: #fdf6ec; color: var(--wine); transform: translateZ(31px); transition: background .22s, color .22s; }
+.quick-add { position: absolute; z-index: 2; bottom: 9px; right: 9px; display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #fff5ec; border-radius: 50%; background: #fdf6ec; color: var(--wine); transform: translateZ(31px); transition: background .22s, color .22s; }
 .quick-add:not(:disabled):hover { background: var(--wine); color: white; border-color: var(--wine); }
 .quick-add.is-added { background: var(--wine); color: #fff; border-color: var(--wine); }
 .orbit-add { top: calc(var(--orbit-card-width) * .88 - 39px); bottom: auto; right: 6px; box-shadow: 0 2px 7px #33201617; transform: translateZ(8px); }
@@ -408,6 +408,18 @@ dialog::backdrop { background: #190c13a6; animation: fade-in .24s both; }
 .preview-copy > strong { display: block; margin-bottom: 11px; font-size: 1.1rem; }
 .preview-copy p:not(.eyebrow) { font-size: .85rem; color: var(--muted); }
 .preview-copy .button { margin-top: 13px; width: 100%; }
+.size-picker { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; margin: 18px 0 0; padding: 0; border: 0; }
+.size-picker legend { margin-bottom: 8px; padding: 0; font-size: .82rem; font-weight: 700; }
+.size-option { position: relative; }
+.size-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.size-option span { display: grid; min-width: 44px; min-height: 44px; padding: 4px 10px; place-items: center; border: 1px solid var(--line); font-size: .79rem; font-weight: 700; }
+.size-option input:is(:hover, :focus-visible):not(:disabled) + span { border-color: var(--wine); }
+.size-option input:focus-visible + span { outline: 2px solid var(--wine); outline-offset: 2px; }
+.size-option input:checked + span { border-color: var(--wine); background: var(--wine); color: white; }
+.size-option input:disabled { cursor: not-allowed; }
+.size-option input:disabled + span { color: var(--muted); text-decoration: line-through; }
+.size-option input:checked:disabled + span { background: transparent; }
+.size-stock { margin: 9px 0 0; }
 .toast { position: fixed; z-index: 7; right: var(--gutter); bottom: 20px; max-width: calc(100vw - 32px); padding: 12px 16px; background: #2a201e; color: #fff3e8; box-shadow: 0 8px 24px #2e1c1c38; font-size: .86rem; animation: rise-in .25s var(--ease) both; }
 .toast > div { display: flex; align-items: center; gap: 10px; }
 .toast p { margin: 0; }
@@ -520,7 +532,7 @@ dialog::backdrop { background: #190c13a6; animation: fade-in .24s both; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
-  .hero-stage, .product-art, .preview-photo, .orbit-card { transform: none !important; }
+  .hero-stage, .product-art, .preview-photo, .orbit-card, .quick-add { transform: none !important; }
 }
 
 .quick-add .quantity-glyph, .stepper .quantity-glyph {

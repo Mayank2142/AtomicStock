@@ -26,6 +26,12 @@ const styles = [
   { name: 'Tapered Twill Trouser', category: 'bottoms', color: 'Sandstone', photo: 'twill', description: 'Easy cotton twill with a soft pleat and a tapered cut.' },
   { name: 'Leather Penny Loafer', category: 'footwear', color: 'Espresso', photo: 'loafer', description: 'Polished leather with a classic penny strap and stacked sole.' },
 ];
+const sizes = {
+  outerwear: ['S', 'M', 'L', 'XL', 'XXL'],
+  essentials: ['S', 'M', 'L', 'XL', 'XXL'],
+  bottoms: ['W28', 'W30', 'W32', 'W34', 'W36'],
+  footwear: ['UK 6', 'UK 7', 'UK 8', 'UK 9'],
+};
 const orderStatuses = {
   PAYMENT_PENDING: ['Processing payment', 'We’re waiting for the payment provider.'],
   PAYMENT_UNKNOWN: ['Checking payment', 'Your stock is held while we verify the payment.'],
@@ -56,6 +62,7 @@ const reveal = new IntersectionObserver((entries, observer) => {
   }
 }, { threshold: .18 });
 let items = [];
+let variants = new Map();
 let loadState = 'loading';
 let category = 'all';
 let limit = pageSize;
@@ -66,7 +73,8 @@ let delivery = defaultDelivery;
 let busy = false;
 let tracking = 0;
 let trackingId;
-let previewId;
+let previewProduct;
+let previewSku;
 let toastTimer;
 let lastAddedId;
 
@@ -113,8 +121,29 @@ async function api(path, options) {
 function styleFor(skuId, index = 0) {
   const number = Number(skuId.match(/\d+$/)?.[0]);
   const position = number > 0 ? number - 1 : index;
-  return styles[position % styles.length];
+  const style = styles[position % styles.length];
+  return { ...style, size: sizes[style.category][Math.floor(position / styles.length)] };
 }
+
+function groupProducts(stock) {
+  const groups = new Map();
+  for (const variant of stock) {
+    if (!groups.has(variant.photo)) groups.set(variant.photo, []);
+    groups.get(variant.photo).push(variant);
+  }
+  return [...groups.values()].map((group) => {
+    const available = group.filter((variant) => variant.sellable > 0);
+    const prices = (available.length ? available : group).map((variant) => variant.unitPrice);
+    return {
+      ...group[0], variants: group, unitPrice: Math.min(...prices),
+      priceVaries: Math.min(...prices) !== Math.max(...prices),
+      sellable: group.reduce((total, variant) => total + variant.sellable, 0),
+    };
+  });
+}
+
+const productPrice = (product) => `${product.priceVaries ? 'From ' : ''}${money(product.unitPrice, product.currency)}`;
+const sizeName = (item) => item.size ? `Size ${item.size}` : item.skuId;
 
 function photo(item, eager = false) {
   const img = node('img');
@@ -237,30 +266,27 @@ function layoutOrbit() {
 
 function orbitCard(item) {
   const entry = node('li', '', 'orbit-item');
-  entry.dataset.sku = item.skuId;
+  entry.dataset.product = item.photo;
   entry.dataset.strength = '9';
   const card = node('div', '', 'orbit-card');
   const preview = node('button', '', 'orbit-preview');
   preview.type = 'button';
-  preview.setAttribute('aria-label', 'View ' + item.name + ', ' + item.skuId);
-  preview.onclick = () => openProduct(items.find((product) => product.skuId === item.skuId) ?? item);
+  preview.setAttribute('aria-label', 'View ' + item.name);
+  preview.onclick = () => openProduct(item);
   const image = photo(item, true);
   image.width = 240;
   image.height = 211;
   const info = node('span', '', 'orbit-info');
   info.append(node('span', item.name, 'orbit-name'));
-  if (Number.isFinite(item.unitPrice)) info.append(node('span', money(item.unitPrice, item.currency), 'orbit-price'));
+  if (Number.isFinite(item.unitPrice)) info.append(node('span', productPrice(item), 'orbit-price'));
   preview.append(image, info);
   const stockKnown = Number.isFinite(item.sellable);
   const stock = node('span', !stockKnown ? 'Inventory unavailable' : item.sellable === 0 ? 'Sold out'
     : item.sellable <= 5 ? 'Only ' + item.sellable + ' left' : item.sellable + ' available', 'orbit-stock');
   stock.classList.toggle('is-low', stockKnown && item.sellable <= 5);
-  const add = quantityButton('+', 'Add ' + item.name + ' to bag', 'quick-add orbit-add');
-  add.dataset.add = item.skuId;
-  add.onclick = () => {
-    const current = items.find((product) => product.skuId === item.skuId);
-    if (current && changeQuantity(current, 1)) notifyAdded(current);
-  };
+  const add = quantityButton('+', 'Choose size for ' + item.name, 'quick-add orbit-add');
+  add.dataset.add = item.photo;
+  add.onclick = () => openProduct(item);
   card.append(preview, add, stock);
   entry.append(card);
   entry.addEventListener('pointerenter', (event) => {
@@ -279,16 +305,10 @@ function orbitCard(item) {
 function renderOrbit() {
   const list = el('hero-orbit');
   const focused = document.activeElement;
-  const focusedId = list.contains(focused) ? focused.closest('[data-sku]')?.dataset.sku : undefined;
+  const focusedId = list.contains(focused) ? focused.closest('[data-product]')?.dataset.product : undefined;
   const wasAdd = focused?.hasAttribute('data-add');
   const scrollLeft = list.scrollLeft;
-  // One live SKU per existing style, rather than repeating the 50-SKU catalog.
-  const seen = new Set();
-  const featured = loadState === 'ready' ? items.filter((item) => {
-    if (seen.has(item.photo)) return false;
-    seen.add(item.photo);
-    return true;
-  }).slice(0, styles.length) : [];
+  const featured = loadState === 'ready' ? items : [];
   orbit.cards = featured.map(orbitCard);
   orbit.hovered = false;
   list.replaceChildren(...orbit.cards);
@@ -309,7 +329,7 @@ function renderOrbit() {
   }
   layoutOrbit();
   if (focusedId) {
-    const entry = orbit.cards.find((card) => card.dataset.sku === focusedId);
+    const entry = orbit.cards.find((card) => card.dataset.product === focusedId);
     (entry?.querySelector(wasAdd ? '[data-add]' : '.orbit-preview')
       ?? document.querySelector('.hero-actions a')).focus({ preventScroll: true });
   }
@@ -350,7 +370,7 @@ function showStatus(message = '') {
 function notifyAdded(item) {
   const toast = el('toast');
   lastAddedId = item.skuId;
-  const message = item.name + ' added to your bag';
+  const message = `${item.name} · ${sizeName(item)} added to your bag`;
   const content = node('div');
   const view = node('button', 'View bag');
   view.type = 'button';
@@ -456,22 +476,23 @@ function productCard(item, index) {
   const art = node('div', '', 'product-art');
   const cover = node('button', '', 'product-image-button');
   cover.type = 'button';
-  cover.setAttribute('aria-label', 'View ' + item.name + ', ' + item.skuId);
+  cover.setAttribute('aria-label', 'View ' + item.name);
   cover.append(photo(item));
   cover.onclick = () => openProduct(item);
   art.append(cover);
   if (item.sellable <= 5) art.append(node('span', item.sellable ? 'Low stock' : 'Sold out', 'product-chip'));
-  const add = quantityButton('+', 'Add ' + item.name + ' to bag', 'quick-add');
-  add.dataset.add = item.skuId;
-  add.onclick = () => { if (changeQuantity(item, 1)) notifyAdded(item); };
+  const add = quantityButton('+', 'Choose size for ' + item.name, 'quick-add');
+  add.dataset.add = item.photo;
+  add.onclick = () => openProduct(item);
   art.append(add);
   const meta = node('div', '', 'product-meta');
   const copy = node('div');
   const title = node('button', item.name, 'product-name');
   title.type = 'button';
   title.onclick = () => openProduct(item);
-  copy.append(title, node('p', item.color + ' · ' + item.skuId, 'product-subtitle'));
-  meta.append(copy, node('span', money(item.unitPrice, item.currency), 'product-price'));
+  const available = item.variants.filter((variant) => variant.sellable > 0).map((variant) => variant.size).filter(Boolean);
+  copy.append(title, node('p', [item.color, available.join(' / ')].filter(Boolean).join(' · '), 'product-subtitle'));
+  meta.append(copy, node('span', productPrice(item), 'product-price'));
   card.append(art, meta);
   attachTilt(card);
   reveal.observe(card);
@@ -482,7 +503,7 @@ function renderCatalog() {
   const query = el('search').value.trim().toLowerCase();
   const matching = items.filter((item) =>
     (category === 'all' || item.category === category)
-    && (item.name + ' ' + item.color + ' ' + item.skuId).toLowerCase().includes(query));
+    && [item.name, item.color, ...item.variants.map((variant) => variant.skuId)].join(' ').toLowerCase().includes(query));
   if (el('sort').value === 'low') matching.sort((a, b) => a.unitPrice - b.unitPrice);
   if (el('sort').value === 'high') matching.sort((a, b) => b.unitPrice - a.unitPrice);
   const visible = matching.slice(0, limit);
@@ -504,48 +525,82 @@ function renderCatalog() {
 function updateAddButtons() {
   const count = itemCount();
   for (const button of document.querySelectorAll('[data-add]')) {
-    const item = items.find((item) => item.skuId === button.dataset.add);
-    const quantity = cart.get(button.dataset.add)?.qty ?? 0;
-    button.disabled = !canAdd(item, count);
+    const item = items.find((item) => item.photo === button.dataset.add);
+    const quantity = item?.variants.reduce((total, variant) => total + (cart.get(variant.skuId)?.qty ?? 0), 0) ?? 0;
+    button.disabled = loadState !== 'ready' || !item?.sellable;
     button.classList.toggle('is-added', quantity > 0);
     const label = !item ? 'Inventory unavailable' : loadState !== 'ready' ? item.name + ': inventory unavailable'
       : item.sellable === 0 ? item.name + ': sold out'
-      : locked() ? item.name + ': review your current bag'
-      : quantity ? `${item.name}: ${quantity} in bag. Add one more` : 'Add ' + item.name + ' to bag';
+      : quantity ? `Choose size for ${item.name}, ${quantity} in bag` : 'Choose size for ' + item.name;
     button.setAttribute('aria-label', label);
     button.title = label;
   }
   const preview = el('preview-add');
   if (preview) {
-    const item = items.find((product) => product.skuId === previewId);
+    const product = items.find((item) => item.photo === previewProduct);
+    const item = variants.get(previewSku);
+    for (const input of el('preview-sizes').querySelectorAll('input')) {
+      const variant = variants.get(input.value);
+      input.disabled = loadState !== 'ready' || !variant?.sellable;
+      const availability = loadState !== 'ready' ? 'Inventory unavailable'
+        : variant?.sellable ? `${variant.sellable} available` : 'Sold out';
+      input.labels[0].title = availability;
+      input.setAttribute('aria-label', `${variant?.size ?? input.value} · ${availability}`);
+    }
+    if (product) el('preview-price').textContent = item ? money(item.unitPrice, item.currency) : productPrice(product);
+    el('preview-stock').textContent = loadState !== 'ready' ? 'Live inventory unavailable'
+      : item ? item.sellable ? `${item.sellable} available in ${item.size ?? item.skuId}` : 'This size is sold out'
+      : product?.sellable ? 'Select a size to check availability' : 'This style is sold out';
     preview.disabled = !canAdd(item, count);
-    const quantity = cart.get(previewId)?.qty ?? 0;
+    const quantity = cart.get(previewSku)?.qty ?? 0;
     preview.textContent = loadState !== 'ready' ? 'Inventory unavailable' : locked() ? 'Review your current bag'
-      : !item?.sellable ? 'Sold out' : !canAdd(item, count) ? 'Bag limit reached'
+      : !product?.sellable || (item && !item.sellable) ? 'Sold out' : !item ? 'Select a size'
+      : quantity >= item.sellable ? 'All available units in bag' : !canAdd(item, count) ? 'Bag limit reached'
       : quantity ? `Add another · ${quantity} in bag` : 'Add to bag';
   }
 }
 
 function openProduct(item) {
-  previewId = item.skuId;
+  previewProduct = item.photo;
+  previewSku = undefined;
   const detail = el('product-detail');
   const photoFrame = node('div', '', 'preview-photo');
   photoFrame.append(photo(item, true));
   const copy = node('div', '', 'preview-copy');
   const name = node('h2', item.name);
   name.id = 'product-title';
+  const price = node('strong', productPrice(item));
+  price.id = 'preview-price';
+  const picker = node('fieldset', '', 'size-picker');
+  picker.id = 'preview-sizes';
+  picker.append(node('legend', item.category === 'footwear' ? 'Shoe size' : item.category === 'bottoms' ? 'Waist size' : 'Size'));
+  for (const variant of item.variants) {
+    const label = node('label', '', 'size-option');
+    const input = node('input');
+    input.type = 'radio';
+    input.name = 'product-size';
+    input.value = variant.skuId;
+    input.onchange = () => {
+      previewSku = variant.skuId;
+      updateAddButtons();
+    };
+    label.append(input, node('span', variant.size ?? variant.skuId));
+    picker.append(label);
+  }
+  const stock = node('p', '', 'size-stock');
+  stock.id = 'preview-stock';
+  stock.setAttribute('role', 'status');
   const add = node('button', 'Add to bag', 'button button-primary');
   add.id = 'preview-add';
   add.type = 'button';
   add.onclick = () => {
-    if (changeQuantity(item, 1)) {
-      notifyAdded(item);
+    const selected = variants.get(previewSku);
+    if (selected && changeQuantity(selected, 1)) {
+      notifyAdded(selected);
       openDialog('bag-dialog');
     }
   };
-  copy.append(node('p', item.color + ' · ' + item.skuId, 'eyebrow'), name,
-    node('strong', money(item.unitPrice, item.currency)), node('p', item.description),
-    node('p', item.sellable + ' available in live inventory'), add);
+  copy.append(node('p', item.color, 'eyebrow'), name, price, node('p', item.description), picker, stock, add);
   detail.replaceChildren(photoFrame, copy);
   updateAddButtons();
   openDialog('product-dialog');
@@ -558,20 +613,20 @@ function renderBag() {
   if (!cart.has(lastAddedId)) el('bag-added').hidden = true;
   const restoreFocus = document.activeElement?.dataset.quantity;
   const lines = [...cart.values()].map((line) => {
-    const item = items.find((product) => product.skuId === line.skuId) ?? line;
+    const item = variants.get(line.skuId);
     const row = node('div', '', 'cart-line');
     const copy = node('div');
     const stepper = node('div', '', 'stepper');
-    const minus = quantityButton('−', 'Remove one ' + line.name);
-    const plus = quantityButton('+', 'Add one ' + line.name);
+    const minus = quantityButton('−', `Remove one ${line.name}, ${sizeName(line)}`);
+    const plus = quantityButton('+', `Add one ${line.name}, ${sizeName(line)}`);
     minus.dataset.quantity = line.skuId + '-minus';
     plus.dataset.quantity = line.skuId + '-plus';
     minus.disabled = locked();
     plus.disabled = !canAdd(item, count);
-    minus.onclick = () => changeQuantity(item, -1);
+    minus.onclick = () => changeQuantity(line, -1);
     plus.onclick = () => changeQuantity(item, 1);
     stepper.append(minus, node('span', String(line.qty)), plus);
-    copy.append(node('h3', line.name), node('p', line.color + ' · ' + line.skuId), stepper);
+    copy.append(node('h3', line.name), node('p', line.color + ' · ' + sizeName(line)), stepper);
     row.append(photo(line), copy, node('strong', money(line.unitPrice * line.qty, line.currency)));
     return row;
   });
@@ -625,9 +680,11 @@ async function refresh() {
   try {
     const { res, data } = await api('/catalog');
     if (!res.ok || !Array.isArray(data.items)) throw Error();
-    items = data.items.map((item, index) => ({ ...item, ...styleFor(item.skuId, index), currency: data.currency }));
+    const stock = data.items.map((item, index) => ({ ...item, ...styleFor(item.skuId, index), currency: data.currency }));
+    variants = new Map(stock.map((variant) => [variant.skuId, variant]));
+    items = groupProducts(stock);
     if (!locked() && cart.size) {
-      for (const item of items) {
+      for (const item of stock) {
         const line = cart.get(item.skuId);
         if (line) cart.set(item.skuId, { ...item, qty: line.qty });
       }
@@ -652,7 +709,10 @@ function renderOrder(data) {
   if (data.status !== 'CONFIRMED') return;
   const shipments = node('ol');
   for (const shipment of data.shipments) {
-    const lines = shipment.lines.map(({ skuId, qty }) => styleFor(skuId).name + ' (' + skuId + ') × ' + qty);
+    const lines = shipment.lines.map(({ skuId, qty }) => {
+      const item = { ...styleFor(skuId), skuId };
+      return `${item.name} · ${sizeName(item)} × ${qty}`;
+    });
     shipments.append(node('li', shipment.nodeId + ' · ' + lines.join(', ')));
   }
   target.append(node('p', data.shipments.length + (data.shipments.length === 1 ? ' shipment' : ' shipments')), shipments);

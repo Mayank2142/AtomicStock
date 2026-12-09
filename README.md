@@ -61,7 +61,7 @@ See [docs/design.md](docs/design.md) for the data model, saga diagram, and trans
 
 ### Storefront
 
-The storefront presents the seeded SKUs as 12 photographed fashion styles. Search, filter, and sort the live catalog in rupees. The campaign's moving product cards open the same previews and bag actions as the collection. A three-scene lookbook has playback controls. Small screens get a swipeable product row, and the site respects reduced-motion preferences and keyboard navigation.
+The storefront groups the 50 seeded SKUs into 12 photographed fashion styles. Shoppers choose a clothing, waist, or UK shoe size in the product preview. Each size uses its own live SKU, price, and stock, and stays visible in the bag and order details. Search, filter, and sort the live catalog in rupees. The campaign's moving product cards open the same previews and bag actions as the collection. A three-scene lookbook has playback controls. Small screens get a swipeable product row, and the site respects reduced-motion preferences and keyboard navigation.
 
 ![AtomicStock catalog with product photos, category filters and Indian rupee prices](docs/screenshots/catalog.webp)
 
