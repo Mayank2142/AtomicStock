@@ -7,7 +7,7 @@
   <meta name="description" content="Shop AtomicStock's everyday collection, reserve live inventory, and track your order.">
   <title>AtomicStock — The Everyday Edit</title>
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=13">
+  <link rel="stylesheet" href="/styles.css?v=14">
   <script type="module" src="/app.js?v=15"></script>
 </head>
 <body>
@@ -223,7 +223,10 @@
     <div class="shop-dialog-body">
       <p id="account-mode" class="field-help" hidden></p>
       <div id="account-guest" hidden>
-        <button class="button button-outline form-primary google-signin" id="account-google" type="button">Continue with Google</button>
+        <button class="button button-outline form-primary google-signin" id="account-google" type="button">
+          <img src="/assets/google-g.png" alt="" width="18">
+          <span>Continue with Google</span>
+        </button>
         <p class="account-email-divider">Or use email</p>
         <div class="account-modes" role="group" aria-label="Account actions">
           <button class="button button-outline" type="button" data-auth-mode="signin" aria-pressed="true">Sign in</button>

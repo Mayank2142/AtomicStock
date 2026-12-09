@@ -613,7 +613,9 @@ dialog::backdrop { background: #190c13a6; animation: fade-in .24s both; }
 .location-prompt-copy p { margin: 1px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.35; }
 .location-prompt-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .location-prompt-actions .button { min-height: 42px; font-size: .8rem; padding-inline: 11px; }
-.google-signin { background: #fffaf5; }
+.google-signin { background: #fff; border-color: #747775; color: #1f1f1f; font: 500 .875rem/1.25rem 'Google Sans', Arial, sans-serif; }
+.google-signin:not(:disabled):hover { background: #f7f8f8; border-color: #747775; }
+.google-signin img { flex: 0 0 auto; height: auto; }
 .account-email-divider { display: flex; align-items: center; gap: 9px; margin: 15px 0; color: var(--muted); font-size: .77rem; }
 .account-email-divider::before, .account-email-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 
