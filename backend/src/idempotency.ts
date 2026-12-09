@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import type { FastifyReply } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
+import { errorCode } from './db.js';
 
 export interface StoredResponse {
   statusCode: number;
@@ -29,19 +30,6 @@ export function parseKey(value: unknown): string | undefined {
 
 export function fingerprint(input: object): string {
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
-}
-
-export function errorCode(error: unknown): string | undefined {
-  return error instanceof Error ? (error as Error & { code?: string }).code : undefined;
-}
-
-export function databaseUnavailable(error: unknown): boolean {
-  const code = errorCode(error);
-  return Boolean(code && (code.startsWith('08') || [
-    '57P01', '57P02', '57P03', '57014', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
-  ].includes(code))) || (error instanceof Error && [
-    'timeout exceeded when trying to connect', 'Connection terminated unexpectedly',
-  ].includes(error.message));
 }
 
 export class KeyLocked extends Error {}

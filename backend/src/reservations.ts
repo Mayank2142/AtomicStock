@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { object, parseCart, type Cart } from './cart.js';
-import { transaction } from './db.js';
+import { transaction, transactionConflict } from './db.js';
 import {
-  admissionWaitMs, admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, inFlightWaitMs, KeyLocked, parseKey,
+  admissionWaitMs, admitKey, backoff, completeKey, fingerprint, inFlightWaitMs, KeyLocked, parseKey,
   readReplay, response, retryResponse, send, type StoredResponse,
 } from './idempotency.js';
 import { changeStock, createHold, heldSlices, StockChanged } from './inventory.js';
@@ -41,8 +41,7 @@ async function reserve(
         });
         if (created) return created;
       } catch (error) {
-        const code = errorCode(error);
-        if (error instanceof StockChanged || code === '55P03' || code === '40P01' || code === '40001') {
+        if (error instanceof StockChanged || transactionConflict(error)) {
           retryCount++;
         } else if (error instanceof KeyLocked) {
           deadline = inFlightDeadline;
@@ -62,13 +61,7 @@ export function reservationApi(app: FastifyInstance, pool: Pool, ttlMs = 300_000
     const cart = parseCart(object(request.body)?.cart);
     if (!key) return send(reply, response(400, { code: 'INVALID_IDEMPOTENCY_KEY' }));
     if (!cart) return send(reply, response(400, { code: 'INVALID_CART' }));
-    try {
-      return send(reply, await reserve(pool, key, cart, ttlMs, () => !reply.raw.destroyed));
-    } catch (error) {
-      if (!databaseUnavailable(error)) throw error;
-      request.log.warn({ err: error }, 'reservation outcome requires a retry');
-      return send(reply, retryResponse);
-    }
+    return send(reply, await reserve(pool, key, cart, ttlMs, () => !reply.raw.destroyed));
   });
 }
 

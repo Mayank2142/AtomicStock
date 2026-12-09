@@ -10,6 +10,7 @@ import { service } from '../backend/src/http.js';
 import { admitKey, fingerprint } from '../backend/src/idempotency.js';
 import { changeStock, claimReservation, StockChanged } from '../backend/src/inventory.js';
 import { migrate } from '../backend/src/migrate.js';
+import { readCatalog } from '../backend/src/pricing.js';
 import { reapExpired, reservationApi, startReaper } from '../backend/src/reservations.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -78,6 +79,39 @@ describe.runIf(Boolean(databaseUrl))('reservations across two PostgreSQL-backed 
       .toEqual(results[winner].rawPayload);
     expect(await available('A')).toBe(0);
     expect(await inventoryViolations(first)).toEqual([]);
+  });
+
+  it('replays merged and reordered carts but rejects a conflicting cart on the same key', async () => {
+    const original = { ...cart('B'), lines: [{ skuId: 'B', qty: 1 }, { skuId: 'A', qty: 1 }, { skuId: 'B', qty: 1 }] };
+    const held = await post(app1, 'normalized-cart', original);
+    expect(held.statusCode).toBe(201);
+    const equivalent = { ...original, lines: [{ skuId: 'A', qty: 1 }, { skuId: 'B', qty: 2 }] };
+    expect((await post(app2, 'normalized-cart', equivalent)).rawPayload).toEqual(held.rawPayload);
+    const conflict = await post(app2, 'normalized-cart', cart('B', 2));
+    expect(conflict.statusCode).toBe(422);
+    expect(conflict.json()).toEqual({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await available('B')).toBe(1);
+    expect(await inventoryViolations(first)).toEqual([]);
+  });
+
+  it('rejects overflowing order totals even when stock is scarce and accepts the exact limit', async () => {
+    await first.query("UPDATE skus SET unit_price = 2147483647 WHERE sku_id = 'A'");
+    const oversized = await post(app1, 'over-limit', cart('A', 2));
+    expect(oversized.statusCode).toBe(422);
+    expect(oversized.json()).toEqual({ code: 'AMOUNT_LIMIT' });
+    expect(await available('A')).toBe(1);
+    const limit = await post(app1, 'at-limit', cart('A'));
+    expect(limit.statusCode).toBe(201);
+    expect(limit.json()).toMatchObject({ amount: 2_147_483_647, currency: 'INR' });
+  });
+
+  it('reports stock summed across nodes above the PostgreSQL integer limit', async () => {
+    await first.query(`
+      INSERT INTO fulfilment_nodes VALUES ('LARGE-1', 0, 0), ('LARGE-2', 0, 0);
+      INSERT INTO stock (sku_id, node_id, initial, safety_stock, available) VALUES
+        ('A', 'LARGE-1', 2147483647, 0, 2147483647), ('A', 'LARGE-2', 2147483647, 1, 2147483647);
+    `);
+    expect((await readCatalog(first)).items).toContainEqual({ skuId: 'A', unitPrice: 10, sellable: 4_294_967_294 });
   });
 
   it('rejects online sales below the configured safety target', async () => {

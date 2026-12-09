@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { object, parseCart, type Cart } from './cart.js';
-import { transaction } from './db.js';
+import { transaction, transactionConflict } from './db.js';
 import {
-  admissionWaitMs, admitKey, backoff, completeKey, databaseUnavailable, errorCode, fingerprint, inFlightWaitMs, KeyLocked,
+  admissionWaitMs, admitKey, backoff, completeKey, fingerprint, inFlightWaitMs, KeyLocked,
   parseKey, readReplay, response, retryResponse, send, type StoredResponse,
 } from './idempotency.js';
 import { changeStock, claimReservation, createHold, heldSlices, StockChanged } from './inventory.js';
-import { uuid, type Money, type PaymentClient, type PaymentObservation } from './payment.js';
+import { paymentNotFound, uuid, type Money, type PaymentClient, type PaymentObservation } from './payment.js';
 
 const operation = 'checkout';
 const active = ['PAYMENT_PENDING', 'PAYMENT_UNKNOWN', 'VOID_PENDING'] as const;
@@ -175,8 +175,7 @@ async function checkout(
           return result;
         });
       } catch (error) {
-        const code = errorCode(error);
-        if (error instanceof StockChanged || code === '55P03' || code === '40P01' || code === '40001') changed++;
+        if (error instanceof StockChanged || transactionConflict(error)) changed++;
         else if (error instanceof KeyLocked) deadline = inFlightDeadline;
         else throw error;
       }
@@ -199,14 +198,7 @@ export function checkoutApi(app: FastifyInstance, pool: Pool, options: CheckoutO
     const input = checkoutInput(request.body);
     if (!key) return send(reply, response(400, { code: 'INVALID_IDEMPOTENCY_KEY' }));
     if (!input) return send(reply, response(400, { code: 'INVALID_CHECKOUT' }));
-    try {
-      const result = await checkout(pool, input, key, options, () => !reply.raw.destroyed);
-      return send(reply, result);
-    } catch (error) {
-      if (!databaseUnavailable(error) && !['55P03', '40P01', '40001'].includes(errorCode(error) ?? '')) throw error;
-      request.log.warn({ err: error }, 'checkout outcome requires a retry');
-      return send(reply, retryResponse);
-    }
+    return send(reply, await checkout(pool, input, key, options, () => !reply.raw.destroyed));
   });
 
   app.get<{ Params: { orderId: string } }>('/orders/:orderId', async (request, reply) => {
@@ -273,7 +265,7 @@ async function resolve(pool: Pool, order: OwnedOrder, options: CheckoutOptions) 
       if (observation.status === 'CHARGED') return settle(pool, order, 'CONFIRMED');
       if (observation.status === 'DECLINED') return settle(pool, order, 'PAYMENT_DECLINED');
     }
-    if (!order.deadline_reached && observation?.status !== 'NOT_FOUND'
+    if (!order.deadline_reached && !paymentNotFound(order.id, observation)
       && !(matches(order, observation) && ['VOIDED', 'NOT_CHARGED'].includes(observation.status))) {
       return defer(pool, order);
     }

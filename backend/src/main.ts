@@ -3,7 +3,7 @@ import { checkoutApi, startCheckoutWorker } from './checkout.js';
 import { connect } from './db.js';
 import { listen, service } from './http.js';
 import { paymentClient } from './payment.js';
-import { catalogCurrency } from './pricing.js';
+import { readCatalog } from './pricing.js';
 import { reservationApi, startReaper } from './reservations.js';
 
 const pool = connect();
@@ -33,15 +33,7 @@ app.get('/storefront-config', async (_request, reply) => {
   reply.header('Cache-Control', 'no-store');
   return { firebase, maps };
 });
-app.get('/catalog', async () => {
-  const { rows } = await pool.query(`
-    SELECT s.sku_id AS "skuId", s.unit_price AS "unitPrice",
-           coalesce(sum(t.available - least(t.initial, t.safety_stock)), 0)::integer AS sellable
-    FROM skus s LEFT JOIN stock t ON t.sku_id = s.sku_id
-    GROUP BY s.sku_id, s.unit_price ORDER BY s.sku_id
-  `);
-  return { currency: catalogCurrency, items: rows };
-});
+app.get('/catalog', () => readCatalog(pool));
 reservationApi(app, pool);
 const options = {
   owner,

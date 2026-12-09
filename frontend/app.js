@@ -715,7 +715,8 @@ async function submit(route) {
     const { res, data } = await api('/' + route, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': pending.key }, body: pending.body,
     });
-    if (data.code === 'REQUEST_RETRY' || (res.status >= 500 && data.code !== 'INVENTORY_BUSY')) throw Error();
+    const settledVoid = route === 'checkout' && res.status === 503 && data.status === 'FAILED_VOIDED' && data.orderId;
+    if (data.code === 'REQUEST_RETRY' || (res.status >= 500 && data.code !== 'INVENTORY_BUSY' && !settledVoid)) throw Error();
     pending = undefined;
     if (route === 'reservations' && res.status === 201) {
       hold = data;

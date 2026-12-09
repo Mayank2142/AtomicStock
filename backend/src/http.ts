@@ -1,10 +1,17 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { databaseUnavailable, transactionConflict } from './db.js';
+import { retryResponse, send } from './idempotency.js';
 
 export function service(replica: string, ready: () => Promise<boolean>): FastifyInstance {
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test' && { name: replica },
     bodyLimit: 32_768,
     logController: new Fastify.LogController({ disableRequestLogging: true }),
+  });
+  app.setErrorHandler((error, request, reply) => {
+    if (!databaseUnavailable(error) && !transactionConflict(error)) return reply.send(error);
+    request.log.warn({ err: error }, 'database temporarily unavailable');
+    return send(reply, retryResponse);
   });
   app.get('/healthz', async () => ({ status: 'ok', replica }));
   app.get('/readyz', async (request, reply) => {

@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
-import { object } from '../src/cart.js';
 import { transaction } from '../src/db.js';
 import { service } from '../src/http.js';
-import { uuid, type Money, type PaymentState } from '../src/payment.js';
+import { parseMoney, uuid, type Money, type PaymentState } from '../src/payment.js';
 
 export type MockOutcome = 'charge' | 'decline' | 'timeout-debit' | 'timeout-empty' | 'delay-debit';
 interface PaymentRow extends Money {
@@ -18,12 +17,6 @@ function standardOutcome(id: string): MockOutcome {
   if (roll < 15) return 'decline';
   if (roll < 20) return digest[4] % 2 === 0 ? 'timeout-debit' : 'timeout-empty';
   return 'charge';
-}
-
-function bodyMoney(value: unknown): Money | undefined {
-  const { amount, currency } = object(value) ?? {};
-  if (typeof amount === 'number' && Number.isInteger(amount) && amount > 0 && amount <= 2_147_483_647
-    && typeof currency === 'string' && /^[A-Z]{3}$/.test(currency)) return { amount, currency };
 }
 
 async function lockPayment(client: PoolClient, id: string, money: Money): Promise<PaymentRow> {
@@ -65,7 +58,7 @@ export function mockPayment(
 
   app.post<{ Params: { id: string } }>('/payments/:id/charge', async (request, reply) => {
     const id = uuid(request.params.id);
-    const money = bodyMoney(request.body);
+    const money = parseMoney(request.body);
     if (!id || !money) return reply.code(400).send({ code: 'INVALID_CHARGE' });
     const selected = outcome(id);
     if (selected === 'delay-debit') await setTimeout(delayMs);
@@ -89,7 +82,7 @@ export function mockPayment(
 
   app.post<{ Params: { id: string } }>('/payments/:id/void', async (request, reply) => {
     const id = uuid(request.params.id);
-    const money = bodyMoney(request.body);
+    const money = parseMoney(request.body);
     if (!id || !money) return reply.code(400).send({ code: 'INVALID_VOID' });
     const matched = await transaction(pool, async (client) => {
       const locked = await lockPayment(client, id, money);

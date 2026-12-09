@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { allocate, compareSlices, type StockOption, type StockSlice } from './allocator.js';
 import type { Cart } from './cart.js';
 import { response, type StoredResponse } from './idempotency.js';
+import { maxPaymentAmount } from './payment.js';
 import { catalogCurrency } from './pricing.js';
 
 export class StockChanged extends Error {}
@@ -60,6 +61,9 @@ export async function createHold(
     'SELECT sku_id, unit_price FROM skus WHERE sku_id = ANY($1::text[])', [ids],
   );
   if (pricing.rowCount !== ids.length) return { result: response(422, { code: 'UNKNOWN_SKU' }) };
+  const prices = new Map(pricing.rows.map((row) => [row.sku_id, row.unit_price]));
+  const amount = cart.lines.reduce((sum, line) => sum + prices.get(line.skuId)! * line.qty, 0);
+  if (amount > maxPaymentAmount) return { result: response(422, { code: 'AMOUNT_LIMIT' }) };
   const { rows } = await client.query<StockOption>(`
     SELECT stock.sku_id, stock.node_id, latitude, longitude,
            available - LEAST(initial, safety_stock) AS sellable,
@@ -70,10 +74,6 @@ export async function createHold(
   const allocation = allocate(cart, rows);
   if (!allocation) return { result: response(409, { code: 'OUT_OF_STOCK' }) };
   if (contentionExhausted) return { result: response(503, { code: 'INVENTORY_BUSY' }) };
-  const prices = new Map(pricing.rows.map((row) => [row.sku_id, row.unit_price]));
-  const amount = cart.lines.reduce((sum, line) => sum + prices.get(line.skuId)! * line.qty, 0);
-  if (amount > 2_147_483_647) return { result: response(422, { code: 'AMOUNT_LIMIT' }) };
-
   await changeStock(client, allocation.slices, 'hold');
   const id = randomUUID();
   const currency = catalogCurrency;

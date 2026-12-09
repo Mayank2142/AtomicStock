@@ -117,6 +117,17 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
       .toEqual([{ amount: 375, currency: 'INR' }]);
   });
 
+  it('lets only one checkout key consume an existing hold across replicas', async () => {
+    const held = await app1.inject({ method: 'POST', url: '/reservations', headers: { 'idempotency-key': 'hold' }, payload: { cart } });
+    expect(held.statusCode).toBe(201);
+    const payload = { reservationId: held.json<{ reservationId: string }>().reservationId };
+    const replies = await Promise.all([post(app1, 'claim-one', payload), post(app2, 'claim-two', payload)]);
+    expect(replies.map((reply) => reply.statusCode).sort()).toEqual([201, 409]);
+    expect(replies.find((reply) => reply.statusCode === 409)?.json()).toEqual({ code: 'RESERVATION_UNAVAILABLE' });
+    expect(await debits()).toBe(1);
+    expect(await settledViolations(first, ledger)).toEqual([]);
+  });
+
   it('checks out a legacy hold using its frozen amount and currency', async () => {
     const held = await app1.inject({
       method: 'POST', url: '/reservations', headers: { 'idempotency-key': 'legacy-hold' }, payload: { cart },
@@ -313,6 +324,62 @@ describe.runIf(Boolean(databaseUrl))('checkout against PostgreSQL and a real pay
       await stop();
     }
   }, 10_000);
+
+  it('ignores a malformed not-found lookup and confirms the debit after a valid observation', async () => {
+    scenario = 'timeout-debit';
+    const accepted = await post(app1, 'bad-not-found');
+    expect(accepted.statusCode).toBe(202);
+    const { orderId } = accepted.json<{ orderId: string }>();
+    let reportValid = false;
+    const recovering: PaymentClient = {
+      ...payment,
+      lookup: async (id) => reportValid ? payment.lookup(id) : { paymentId: id, status: 'NOT_FOUND', amount: 1, currency: 'INR' },
+    };
+    const stop = startCheckoutWorker(app2, second, { owner: 'test-2', payment: recovering }, 25);
+    const makeDue = () => first.query('UPDATE orders SET next_attempt_at = clock_timestamp() WHERE id = $1', [orderId]);
+    try {
+      await makeDue();
+      await expect.poll(async () => (await first.query('SELECT status, attempts FROM orders WHERE id = $1', [orderId])).rows[0])
+        .toMatchObject({ status: 'PAYMENT_UNKNOWN', attempts: 2 });
+      expect(await counters()).toEqual({ available: 0, reserved: 1, sold: 0 });
+      reportValid = true;
+      await makeDue();
+      await expect.poll(async () => (await state(orderId)).status).toBe('CONFIRMED');
+      expect(await settledViolations(first, ledger)).toEqual([]);
+    } finally {
+      await stop();
+    }
+  });
+
+  it('replays a terminal compensation response when the original checkout has no saved result', async () => {
+    let reachedDebit!: () => void;
+    let resume!: () => void;
+    const charged = new Promise<void>((resolve) => { reachedDebit = resolve; });
+    const resumed = new Promise<void>((resolve) => { resume = resolve; });
+    pause = async () => { reachedDebit(); await resumed; };
+    const original = post(app1, 'compensated-before-reply');
+    const stop = startCheckoutWorker(app2, second, {
+      owner: 'test-2', payment: { ...payment, lookup: async () => undefined },
+    }, 25);
+    try {
+      await Promise.race([charged, setTimeout(2_000).then(() => { throw new Error('Charge never reached the failpoint'); })]);
+      const { rows: [order] } = await first.query<{ id: string }>(`
+        UPDATE orders SET next_attempt_at = clock_timestamp(), lease_expires_at = clock_timestamp(),
+          reconcile_by = clock_timestamp() RETURNING id
+      `);
+      await expect.poll(async () => (await state(order.id)).status).toBe('FAILED_VOIDED');
+      resume();
+      const compensated = await original;
+      expect(compensated.statusCode).toBe(503);
+      expect(compensated.json()).toEqual({ orderId: order.id, status: 'FAILED_VOIDED' });
+      expect((await post(app2, 'compensated-before-reply')).rawPayload).toEqual(compensated.rawPayload);
+      expect(await counters()).toEqual({ available: 1, reserved: 0, sold: 0 });
+      expect(await settledViolations(first, ledger)).toEqual([]);
+    } finally {
+      resume();
+      await Promise.all([original, stop()]);
+    }
+  });
 
   it('flags replay, reservation, and payment mismatches that row constraints allow', async () => {
     const result = await post(app1, 'checked-order');

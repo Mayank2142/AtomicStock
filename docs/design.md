@@ -44,7 +44,9 @@ stateDiagram-v2
 | A request repeats or loses the original reply | Read or wait on the same replay row. When a key is already in flight, give it up to 40 seconds from request start, including the 30-second lease and time for a recovery pass. Polling releases its pool connection between reads. A saved `202` stays identical after the order settles. |
 | A replica dies after committing an order or sending a charge | The survivor claims the due saga after the lease expires. It looks up the existing payment identity and confirms only after verifying the debit. |
 | The provider times out | Keep stock held while looking up the outcome. Persist `VOID_PENDING` before requesting compensation. Release stock only after a verified decline or void. |
+| The provider returns an invalid observation or redirects the request | Treat the response as unresolved. A verified lookup absence must match the requested payment ID and the provider's missing-payment marker. An unexpected amount or currency cannot settle the order. |
 | PostgreSQL drops an idle connection | The pool discards that client. A later request can use a remaining connection or establish a new one. |
+| PostgreSQL is saturated or a statement times out | Return `503 REQUEST_RETRY` for transient database errors. Reuse the original key and payload for a write, since the transaction may have committed before the connection failed. |
 | An old worker resumes after losing its lease | Its fenced transaction fails the owner, version, state, or expiry check. The request waits for the stored result. |
 | Void races a delayed debit | The mock serializes both by payment identity. Void refunds an existing debit or records a tombstone that prevents a late debit. |
 
