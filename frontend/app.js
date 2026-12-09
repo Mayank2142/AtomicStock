@@ -449,7 +449,6 @@ function showScene(index) {
 function setFilmPlaying(playing) {
   clearInterval(filmTimer);
   filmDialog.classList.toggle('is-playing', playing);
-  el('film-toggle').textContent = playing ? 'Pause' : 'Play';
   if (playing) {
     filmTimer = setInterval(() => showScene((sceneIndex + 1) % filmShots.length), sceneDuration);
   }
@@ -460,7 +459,6 @@ el('film-open').onclick = () => {
   openDialog('film-dialog');
   setFilmPlaying(!reducedMotion.matches);
 };
-el('film-toggle').onclick = () => setFilmPlaying(!filmDialog.classList.contains('is-playing'));
 for (const button of sceneButtons) {
   button.onclick = () => {
     setFilmPlaying(false);

@@ -451,10 +451,9 @@ dialog::backdrop { background: #190c13a6; animation: fade-in .24s both; }
   to { transform: perspective(660px) rotateY(calc(var(--film-side, -1) * -4deg)) translateZ(9px); }
 }
 .film-scrubber { display: flex; gap: 5px; flex-wrap: wrap; }
-.film-scrubber button, #film-toggle { min-height: 38px; padding: 8px; border: 0; background: transparent; color: inherit; }
+.film-scrubber button { min-height: 38px; padding: 8px; border: 0; background: transparent; color: inherit; }
 .film-scrubber span { display: block; width: clamp(20px, 7vw, 60px); height: 3px; background: #fff1de59; }
 .film-scrubber [aria-pressed="true"] span { background: #f5c3a1; }
-#film-toggle { font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
 
 @media (max-width: 900px) {
   .site-header { min-height: 65px; }
