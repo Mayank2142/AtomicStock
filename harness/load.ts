@@ -147,15 +147,15 @@ async function attemptCheckout(base: string, job: Job, phase: Attempt['phase']):
   return reply;
 }
 
-async function checkOnce(base: string, job: Job, attempt: 'initial' | 'retry'): Promise<Reply | undefined> {
+async function checkOnce(base: string, job: Job, attempt: Attempt['phase']): Promise<Reply | undefined> {
   const reply = await attemptCheckout(base, job, attempt);
   if (!reply) return;
   if ([502, 504].includes(reply.status)) {
-    recordTransport(`HTTP_${reply.status}`);
+    if (attempt !== 'replay') recordTransport(`HTTP_${reply.status}`);
     return;
   }
   if (reply.status === 503 && reply.body.includes('"REQUEST_RETRY"')) {
-    metrics.requestRetryResponses++;
+    if (attempt !== 'replay') metrics.requestRetryResponses++;
     return;
   }
   assert([201, 202, 402, 409, 503].includes(reply.status),
@@ -163,16 +163,18 @@ async function checkOnce(base: string, job: Job, attempt: 'initial' | 'retry'): 
   return reply;
 }
 
-async function checkout(base: string, job: Job, initialAttempt = 0): Promise<Reply> {
-  for (let attempt = initialAttempt; attempt < 7; attempt++) {
+async function checkout(base: string, job: Job, firstPhase: Attempt['phase'] = 'initial'): Promise<Reply> {
+  const start = firstPhase === 'retry' ? 1 : 0;
+  for (let attempt = start; attempt < 7; attempt++) {
+    const phase = attempt === start || firstPhase === 'replay' ? firstPhase : 'retry';
     if (attempt > 0) {
-      metrics.retries++;
+      if (phase === 'retry') metrics.retries++;
       await setTimeout(Math.min(1_000, 60 * 2 ** attempt));
     }
-    const reply = await checkOnce(base, job, attempt === 0 ? 'initial' : 'retry');
+    const reply = await checkOnce(base, job, phase);
     if (reply) return reply;
   }
-  throw new Error(`Checkout retry budget exhausted for ${job.key}`);
+  throw new Error(`Checkout retry budget exhausted for ${job.key} during ${firstPhase}`);
 }
 
 async function runLimited(indices: number[], limit: number, work: (index: number) => Promise<void>) {
@@ -312,7 +314,7 @@ try {
         }));
       })()]);
       await runLimited(retries, 300, async (index) => {
-        results[index] = await checkout(base, jobs[index], 1);
+        results[index] = await checkout(base, jobs[index], 'retry');
         latencies[index] = performance.now() - started[index];
       });
     } else {
@@ -368,11 +370,11 @@ try {
     [sampled[i], sampled[j]] = [sampled[j], sampled[i]];
   }
   const snapshot = await ledgerSnapshot(appPool, paymentPool);
+  const beforeReplay = attempts.length;
   for (const index of sampled.slice(0, replayCount)) {
-    const replay = await attemptCheckout(base, jobs[index], 'replay');
-    assert(replay, `No replay response for ${jobs[index].key}`);
-    assert.equal(replay.status, results[index].status);
-    assert.equal(replay.body, results[index].body);
+    const replay = await checkout(base, jobs[index], 'replay');
+    assert.equal(replay.status, results[index].status, `Replay status changed for ${jobs[index].key}`);
+    assert.equal(replay.body, results[index].body, `Replay body changed for ${jobs[index].key}`);
   }
   assert.deepEqual(await ledgerSnapshot(appPool, paymentPool), snapshot);
 
@@ -402,7 +404,8 @@ try {
       : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
     seed, count, concurrency, elapsedMs, statuses,
     ...metrics, transportBySource, proxyPeak: observed.peak, proxyInitialStatuses: observed.statuses,
-    upstreams: observed.upstreams, poolWaitingPeak, replayCount, unknownOutcomes,
+    upstreams: observed.upstreams, poolWaitingPeak, replayCount,
+    replayRetries: attempts.length - beforeReplay - replayCount, unknownOutcomes,
     p95Ms: latencies[Math.ceil(latencies.length * 0.95) - 1],
     busy, busyRate: busy / count, ...total,
     sellThrough: total.sellable ? total.sold / total.sellable : null,
