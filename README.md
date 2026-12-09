@@ -235,6 +235,7 @@ docker compose exec -T \
 | Abundant stock | 5,000 checkouts exercised successful, declined, and unknown payments. All 246 unknown payments resolved to confirmation or verified compensation. |
 | Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
 | Fresh-clone burst and crash | NGINX measured 5,096 concurrent checkouts. App-1 exited with 2,480 still in flight. App-2 confirmed the interrupted paid order after about 34 seconds. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
+| Hot-SKU queue prototype | Three paired 1,000-checkout trials measured median throughput of 31.70 confirmed checkouts/s with FIFO and 15.88 with direct checkout. Direct checkout was faster in one trial. All six trials passed stock, ledger, and replay checks. |
 
 See [docs/verification.md](docs/verification.md) for run details. The burst verifies recovery under overload. Use the sustained run to judge normal throughput and latency.
 

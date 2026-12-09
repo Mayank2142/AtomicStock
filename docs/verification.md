@@ -25,6 +25,25 @@ A subsequent run passed the six-minute stock and payment checks, then a sampled 
 
 The allocator's objective prioritizes shipment count. The fixture's lower split rate came with greater total distance, which the benchmark reports alongside search latency.
 
+## Fresh-clone panel rehearsal
+
+The rehearsal cloned [`5488771`](https://github.com/Mayank2142/AtomicStock/commit/5488771), installed dependencies, built the checkout, and ran `npm run harness:load -- --seed=101 --exact --chaos` in an isolated Compose project. It measured 5,100 concurrent requests at the client and 5,096 at NGINX. App-1 exited with 2,480 in flight, and app-2 confirmed the interrupted order 34.49 seconds later. At 360.06 seconds, app-1 was still down, the abandoned hold had expired, reserved stock was zero, and the payment ledger balanced. All 500 replay responses matched and created no additional orders or ledger entries. [Rehearsal steps](panel-demo.md)
+
+## Hot-SKU comparison
+
+Each trial offered 1,000 single-unit checkouts for `SKU-01` at once. All sellable stock for the SKU sat on a single stock row. The direct baseline allowed up to 300 checkouts in parallel. The FIFO prototype sent one checkout at a time, with the same two replicas, retry policy, and forced-success payment provider. The harness alternated trial order and used a fresh database for each trial. Throughput counts HTTP-confirmed checkouts through the end of the measured burst, and p95 includes client-side queue wait.
+
+An exploratory 2,000-request pilot stopped when a direct checkout exhausted its retry budget. The paired benchmark reports exhausted requests as unconfirmed outcomes and continues processing the rest of the burst. Every trial checks that stock and the payment ledger reconcile, and samples completed logical responses for exact replay.
+
+| Trial | Direct confirmations/s | FIFO confirmations/s | Direct retries | FIFO retries |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 74.85 | 31.70 | 0 | 0 |
+| 2 | 15.79 | 23.88 | 913 | 0 |
+| 3 | 15.88 | 32.05 | 403 | 0 |
+| Median | 15.88 | 31.70 | 403 | 0 |
+
+FIFO improved median confirmed throughput by **99.6%** in this test. Median p95 burst latency was 43.38 seconds for direct checkout and 29.64 seconds for FIFO. Direct checkout won trial 1, so the median describes this measured burst rather than a guaranteed speedup. All six trials confirmed all 1,000 checkouts, conserved stock, reconciled the payment ledger, and matched all 500 replay samples per trial. The FIFO queue is a load-driver prototype for one hot SKU.
+
 ## P1 rubric coverage
 
 | Criterion | Evidence |
