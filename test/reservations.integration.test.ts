@@ -5,12 +5,12 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { inventoryViolations } from '../harness/check.js';
-import { connect, transaction } from '../src/db.js';
-import { service } from '../src/http.js';
-import { admitKey, fingerprint } from '../src/idempotency.js';
-import { changeStock, claimReservation, StockChanged } from '../src/inventory.js';
-import { migrate } from '../src/migrate.js';
-import { reapExpired, reservationApi, startReaper } from '../src/reservations.js';
+import { connect, transaction } from '../backend/src/db.js';
+import { service } from '../backend/src/http.js';
+import { admitKey, fingerprint } from '../backend/src/idempotency.js';
+import { changeStock, claimReservation, StockChanged } from '../backend/src/inventory.js';
+import { migrate } from '../backend/src/migrate.js';
+import { reapExpired, reservationApi, startReaper } from '../backend/src/reservations.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const schema = `reservation_test_${randomBytes(6).toString('hex')}`;

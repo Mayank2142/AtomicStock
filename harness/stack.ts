@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
-import { connect } from '../src/db.js';
+import { connect } from '../backend/src/db.js';
 
 const execute = promisify(execFile);
 

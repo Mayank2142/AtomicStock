@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
-import { object } from '../../src/cart.js';
-import { transaction } from '../../src/db.js';
-import { service } from '../../src/http.js';
-import { uuid, type Money, type PaymentState } from '../../src/payment.js';
+import { object } from '../src/cart.js';
+import { transaction } from '../src/db.js';
+import { service } from '../src/http.js';
+import { uuid, type Money, type PaymentState } from '../src/payment.js';
 
 export type MockOutcome = 'charge' | 'decline' | 'timeout-debit' | 'timeout-empty' | 'delay-debit';
 interface PaymentRow extends Money {

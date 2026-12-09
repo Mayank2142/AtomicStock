@@ -1,5 +1,5 @@
-import { connect, transaction } from '../src/db.js';
-import { demoPriceMultiplier } from '../src/pricing.js';
+import { connect, transaction } from '../backend/src/db.js';
+import { demoPriceMultiplier } from '../backend/src/pricing.js';
 import { fixture } from './fixtures.js';
 
 const seed = Number(process.argv.find((arg) => arg.startsWith('--seed='))?.slice(7) ?? 101);

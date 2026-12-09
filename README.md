@@ -239,12 +239,12 @@ See [docs/verification.md](docs/verification.md) for run details. The burst veri
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Public API, inventory, checkout, allocation, replay, and worker code |
-| `migrations/` | Versioned application schema |
-| `harness/` | Fixture generator, mock payment service, load tests, crash tests, and independent checker |
-| `docker/` and `compose.yaml` | PostgreSQL initialization, proxy routing, and test profiles |
+| `backend/` | Public API, inventory, checkout, allocation, workers, and mock payment service |
+| `database/` | Application and payment migrations, and PostgreSQL initialization |
+| `harness/` | Fixture generator, load tests, crash tests, and independent checker |
+| `docker/` and `compose.yaml` | Container orchestration, proxy routing, and test profiles |
 | `test/` | Unit and PostgreSQL-backed integration tests |
-| `web/` | Storefront HTML, styles, browser modules, and product imagery |
+| `frontend/` | Storefront HTML, styles, browser modules, and product imagery |
 | `docs/` | Design, measured verification, and storefront screenshots |
 
 ## Scope and limits

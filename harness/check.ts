@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import type { Pool } from 'pg';
-import { connect, transaction } from '../src/db.js';
+import { connect, transaction } from '../backend/src/db.js';
 
 export interface InventoryViolation {
   sku_id: string;

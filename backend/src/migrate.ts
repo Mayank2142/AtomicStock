@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { Pool } from 'pg';
 import { connect, transaction } from './db.js';
 
-export async function migrate(pool: Pool, directory = 'migrations'): Promise<void> {
+export async function migrate(pool: Pool, directory = 'database/migrations'): Promise<void> {
   const files = (await readdir(directory)).filter((file) => /^\d+_.+\.sql$/.test(file)).sort();
   const migrations = await Promise.all(files.map(async (file) => {
     const sql = await readFile(join(directory, file), 'utf8');

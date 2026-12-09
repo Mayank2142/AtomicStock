@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultDelivery, readMapsPin, setupDelivery } from '../web/delivery.js';
+import { defaultDelivery, readMapsPin, setupDelivery } from '../frontend/delivery.js';
 
 describe('Google Maps delivery pin', () => {
   it('reads exact coordinates, search URLs and place pins', () => {

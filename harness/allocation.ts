@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { allocate, type StockOption } from '../src/allocator.js';
-import type { Cart } from '../src/cart.js';
+import { allocate, type StockOption } from '../backend/src/allocator.js';
+import type { Cart } from '../backend/src/cart.js';
 
 export function referenceDistance(option: StockOption, target: Cart['destination']): number {
   const radians = (degrees: number) => degrees * Math.PI / 180;

@@ -9,10 +9,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/src/main.js",
-    "db:migrate": "node dist/src/migrate.js",
+    "start": "node dist/backend/src/main.js",
+    "db:migrate": "node dist/backend/src/migrate.js",
     "db:seed": "node dist/harness/seed.js",
-    "payment:start": "node dist/harness/payment/main.js",
+    "payment:start": "node dist/backend/payment/main.js",
     "harness:inventory": "node dist/harness/check.js",
     "harness:crash": "node dist/harness/crash.js",
     "harness:allocation": "node dist/harness/allocation.js",

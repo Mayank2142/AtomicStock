@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compareAllocation, referenceDistance } from '../harness/allocation.js';
-import { allocate, type StockOption } from '../src/allocator.js';
-import type { Cart } from '../src/cart.js';
+import { allocate, type StockOption } from '../backend/src/allocator.js';
+import type { Cart } from '../backend/src/cart.js';
 
 const destination = { lat: 0, lon: 0 };
 
