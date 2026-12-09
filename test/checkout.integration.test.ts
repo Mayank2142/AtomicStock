@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { settledViolations, snapshotViolations } from '../harness/check.js';
-import { mockPayment, type MockOutcome } from '../backend/payment/service.js';
+import { mockPayment, type MockOutcome } from '../harness/payment/service.js';
 import { checkoutApi, startCheckoutWorker } from '../backend/src/checkout.js';
 import { connect } from '../backend/src/db.js';
 import { service } from '../backend/src/http.js';

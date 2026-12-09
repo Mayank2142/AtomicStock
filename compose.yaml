@@ -64,7 +64,7 @@ services:
 
   payment:
     <<: *runtime
-    command: ["node", "dist/backend/payment/main.js"]
+    command: ["node", "dist/harness/payment/main.js"]
     environment:
       APP_ID: payment
       DATABASE_URL: postgresql://atomicstock:atomicstock@db:5432/atomicstock_payment

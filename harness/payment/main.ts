@@ -1,6 +1,6 @@
-import { connect } from '../src/db.js';
-import { listen } from '../src/http.js';
-import { migrate } from '../src/migrate.js';
+import { connect } from '../../backend/src/db.js';
+import { listen } from '../../backend/src/http.js';
+import { migrate } from '../../backend/src/migrate.js';
 import { mockPayment } from './service.js';
 
 const pool = connect(undefined, 8);

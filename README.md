@@ -57,7 +57,7 @@ Both replicas serve the same routes and run a reservation reaper and checkout re
 | Optional storefront services | Firebase Authentication, Google Maps JavaScript API | Google and email sign-in, map pins, and address search when configured |
 | Verification | Vitest, GitHub Actions, TypeScript harness | Real-PostgreSQL integration tests, allocation oracle, load generation, and crash recovery |
 
-See [docs/design.md](docs/design.md) for the data model, saga diagram, and transaction boundaries.
+See [docs/design.md](docs/design.md) for the data model, saga diagram, and transaction boundaries. The [live demo guide](docs/panel-demo.md) shows how to rehearse the replica kill from a fresh clone and explain the design choices.
 
 ### Storefront
 
@@ -239,9 +239,9 @@ See [docs/verification.md](docs/verification.md) for run details. The burst veri
 
 | Path | Contents |
 | --- | --- |
-| `backend/` | Public API, inventory, checkout, allocation, workers, and mock payment service |
+| `backend/` | Public API, inventory, checkout, allocation, and workers |
 | `database/` | Application and payment migrations, and PostgreSQL initialization |
-| `harness/` | Fixture generator, load tests, crash tests, and independent checker |
+| `harness/` | Fixture generator, payment mock, load tests, crash tests, and independent checker |
 | `docker/` and `compose.yaml` | Container orchestration, proxy routing, and test profiles |
 | `test/` | Unit and PostgreSQL-backed integration tests |
 | `frontend/` | Storefront HTML, styles, browser modules, and product imagery |
