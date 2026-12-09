@@ -17,6 +17,7 @@
     "harness:crash": "node dist/harness/crash.js",
     "harness:allocation": "node dist/harness/allocation.js",
     "harness:load": "node dist/harness/load.js",
+    "harness:hot-sku": "node dist/harness/hot-sku.js",
     "harness:all": "node dist/harness/all.js",
     "test": "vitest run --dir test"
   },

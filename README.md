@@ -203,6 +203,7 @@ In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicsto
 | Complete 5,000 logical checkouts at bounded concurrency | `npm run harness:load -- --seed=101 --concurrency=300` |
 | Exercise payment outcomes with sufficient inventory | `npm run harness:load -- --seed=101 --abundant` |
 | Sell all available units without violating safety floors | `npm run harness:load -- --seed=101 --sell-down` |
+| Compare direct checkout and a FIFO queue for one hot SKU | `npm run harness:hot-sku -- --seed=101 --count=2000 --concurrency=300` |
 | Kill one replica after a durable debit | `npm run harness:crash -- --seed=101` |
 | Verify zero reserved units at six minutes with the first replica still down | `npm run harness:crash -- --seed=101 --production` |
 | Measure a 5,000-concurrent burst at both client and proxy | `npm run harness:load -- --seed=101 --exact` |
@@ -212,6 +213,8 @@ In PowerShell, use `$env:TEST_DATABASE_URL = 'postgresql://atomicstock:atomicsto
 Every load or crash run creates its own Compose project, uses temporary host ports, then removes its containers and data. The checker reads inventory, order, shipment, and replay data in a consistent PostgreSQL snapshot. After settlement it reconciles order amounts with the independent payment ledger. Load runs write the original requests, final response bodies, per-attempt outcomes, and a summary to `harness/results/<run>/`. The replay check retries gateway failures with the same key and payload, reports those retry attempts separately, and compares the returned status and body with the original.
 
 The exact runs offer more than 5,000 checkouts so early replies leave headroom for the required measured peak of at least 5,000. The combined run offers 5,100 with forced-success payments to target a checkout paused after a durable debit. It records active burst requests when app-1 exits. The separate exact run offers 5,500 with the normal payment outcome mix.
+
+The hot-SKU benchmark puts all sellable units of one SKU on one stock row and offers an identical burst to both variants. The baseline sends requests directly with bounded parallelism. The benchmark's FIFO queue lets one checkout for that SKU run at a time through the same NGINX and two replicas. It compares three paired runs using median confirmed checkouts per second and p95 burst latency, including queue wait. Both variants check stock, the payment ledger, and response replay. The queue is a benchmark prototype in the load driver.
 
 To include the payment ledger when checking a settled local run, supply its database connection to the checker.
 
@@ -231,7 +234,7 @@ docker compose exec -T \
 | Sell-through | All 1,106 sellable units sold in the forced-success scenario. |
 | Abundant stock | 5,000 checkouts exercised successful, declined, and unknown payments. All 246 unknown payments resolved to confirmation or verified compensation. |
 | Allocator | 20 split carts out of 60 versus 60 out of 60 for independent greedy. |
-| Combined burst and crash | NGINX measured 5,100 concurrent checkouts. App-1 exited with 2,513 still in flight. App-2 confirmed the interrupted paid order after about 35 seconds. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
+| Fresh-clone burst and crash | NGINX measured 5,096 concurrent checkouts. App-1 exited with 2,480 still in flight. App-2 confirmed the interrupted paid order after about 34 seconds. At six minutes, reserved stock was zero and the ledger balanced. All 500 replays matched. |
 
 See [docs/verification.md](docs/verification.md) for run details. The burst verifies recovery under overload. Use the sustained run to judge normal throughput and latency.
 

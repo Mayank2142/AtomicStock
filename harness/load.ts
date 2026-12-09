@@ -30,16 +30,20 @@ const exact = process.argv.includes('--exact');
 const chaos = process.argv.includes('--chaos');
 const abundant = process.argv.includes('--abundant');
 const sellDown = process.argv.includes('--sell-down');
-assert(Number(exact) + Number(abundant) + Number(sellDown) <= 1, 'Choose one load mode');
+const hotMode = process.argv.find((arg) => arg.startsWith('--hot-sku='))?.slice('--hot-sku='.length);
+assert(hotMode === undefined || hotMode === 'baseline' || hotMode === 'fifo', 'Choose --hot-sku=baseline or --hot-sku=fifo');
+assert(Number(exact) + Number(abundant) + Number(sellDown) + Number(Boolean(hotMode)) <= 1, 'Choose one load mode');
+const hotSku = 'SKU-01';
 const seed = option('seed', 101, 0, 0xffff_ffff);
 const forcedDemand = sellDown ? fixture(seed).stock.flatMap((row) =>
   Array<string>(3 * Math.max(0, row.initial - row.safety_stock)).fill(row.sku_id)) : [];
 const limit = chaos ? 5_100 : exact ? 5_500 : 5_000;
-const count = sellDown ? forcedDemand.length : option('count', limit, 1, limit);
+const count = sellDown ? forcedDemand.length : option('count', hotMode ? 2_000 : limit, hotMode ? 2 : 1, limit);
 assert(!chaos || (exact && count >= 5_000), '--chaos requires the full --exact burst');
 const concurrency = exact ? count : Math.min(count, option('concurrency', 300, 1, 500));
+assert(!hotMode || concurrency > 1, 'The hot-SKU comparison needs a parallel baseline');
 const replayCount = Math.min(count, 500);
-const overlay = chaos ? 'docker/chaos.compose.yaml' : sellDown ? 'docker/payment-success.compose.yaml' : undefined;
+const overlay = chaos ? 'docker/chaos.compose.yaml' : sellDown || hotMode ? 'docker/payment-success.compose.yaml' : undefined;
 const stack = isolatedStack('load', overlay);
 const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxFreeSockets: concurrency });
 const results: Reply[] = [];
@@ -61,8 +65,8 @@ for (let i = forcedDemand.length - 1; i > 0; i--) {
 }
 
 const jobs = Array.from({ length: count }, (_, index): Job => {
-  if (sellDown) {
-    const skuId = forcedDemand[index];
+  if (sellDown || hotMode) {
+    const skuId = hotMode ? hotSku : forcedDemand[index];
     demand.set(skuId, (demand.get(skuId) ?? 0) + 1);
     return {
       key: `load-${index}`,
@@ -255,10 +259,23 @@ try {
       WHERE (sku_id, node_id) IN (SELECT DISTINCT ON (sku_id) sku_id, node_id FROM stock ORDER BY sku_id, node_id)
     `);
   }
+  if (hotMode) {
+    // Concentrate every sellable unit of the hot SKU on the same stock row in both runs.
+    const stock = await appPool.query(`
+      WITH fixture AS (
+        SELECT node_id, CASE WHEN row_number() OVER (ORDER BY node_id) = 1
+          THEN safety_stock + $2::integer ELSE least(initial, safety_stock) END AS units
+        FROM stock WHERE sku_id = $1
+      )
+      UPDATE stock SET initial = fixture.units, available = fixture.units
+      FROM fixture WHERE stock.sku_id = $1 AND stock.node_id = fixture.node_id
+    `, [hotSku, count]);
+    assert(stock.rowCount, `Seed ${seed} has no stock row for ${hotSku}`);
+  }
   journal = join('harness', 'results', stack.project);
   await mkdir(journal, { recursive: true });
   await writeFile(join(journal, 'requests.ndjson'), jobs.map((job) => JSON.stringify(job)).join('\n') + '\n');
-  if (exact) {
+  if (exact || hotMode) {
     try {
       await Promise.all(Array.from({ length: concurrency }, async () => {
         // Docker can take longer to establish the connections than to reuse them for checkout.
@@ -318,8 +335,9 @@ try {
         latencies[index] = performance.now() - started[index];
       });
     } else {
-      await runLimited(indices, concurrency, async (index) => {
-        const sent = performance.now();
+      // All hot-SKU jobs arrive at the start. A single worker models one checkout at a time in its FIFO queue.
+      await runLimited(indices, hotMode === 'fifo' ? 1 : concurrency, async (index) => {
+        const sent = hotMode ? beginning : performance.now();
         results[index] = await checkout(base, jobs[index]);
         latencies[index] = performance.now() - sent;
       });
@@ -400,9 +418,15 @@ try {
   `)).rows;
   latencies.sort((a, b) => a - b);
   const report = {
-    scenario: chaos ? 'assessment-concurrency-and-crash' : abundant ? 'abundant'
+    scenario: hotMode ? 'hot-sku' : chaos ? 'assessment-concurrency-and-crash' : abundant ? 'abundant'
       : exact ? 'assessment-concurrency' : sellDown ? 'sell-down' : 'sustained',
     seed, count, concurrency, elapsedMs, statuses,
+    hotSku: hotMode ? {
+      skuId: hotSku,
+      mode: hotMode,
+      confirmed: statuses[201] ?? 0,
+      confirmedPerSecond: (statuses[201] ?? 0) * 1_000 / latencies.at(-1)!,
+    } : undefined,
     ...metrics, transportBySource, proxyPeak: observed.peak, proxyInitialStatuses: observed.statuses,
     upstreams: observed.upstreams, poolWaitingPeak, replayCount,
     replayRetries: attempts.length - beforeReplay - replayCount, unknownOutcomes,
@@ -416,6 +440,11 @@ try {
   const { stock: _stock, ...summary } = report;
   console.log(JSON.stringify({ ...summary, journal }));
   if (exact) assert(report.assessmentConcurrencyMet, 'The observed peak fell short of 5,000 concurrent requests');
+  if (report.hotSku) {
+    assert.equal(stock.find((row) => row.sku === hotSku)?.sellable, count, 'Hot-SKU stock must match offered demand');
+    assert.equal(report.sold, report.hotSku.confirmed, 'Each successful hot-SKU checkout must sell exactly one unit');
+    assert(report.hotSku.confirmed > 0, 'The hot-SKU workload must make progress');
+  }
   if (sellDown) assert.equal(report.sold, report.sellable, 'Forced-success sales must reach the safety floor');
   if (abundant && count >= 500) {
     for (const status of [201, 202, 402]) assert(statuses[status] > 0, `Abundant stock did not exercise HTTP ${status}`);

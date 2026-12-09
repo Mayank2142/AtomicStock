@@ -14,6 +14,8 @@ npm run harness:load -- --seed=101 --exact --chaos
 
 The driver sends 5,100 checkouts across 50 SKUs and verifies that the client and NGINX each observe at least 5,000 simultaneously. It kills app-1 with `SIGKILL` during the burst, after a targeted checkout has a durable debit and before it creates shipments. Watch for `replica_killed_during_burst` and `survivor_confirmed`. The final report follows the real six-minute checkpoint, the stock and payment checks, and 500 byte-for-byte replays. The report and attempt logs live under `harness/results/`.
 
+The rehearsal on `5488771` reached 5,100 requests in flight at the client and 5,096 at NGINX. The survivor confirmed the targeted paid order after 34.49 seconds. At 360.06 seconds, the killed replica remained down, the abandoned hold had expired, reserved stock was zero, and the payment ledger reconciled. All 500 replay responses matched.
+
 ## Explain the design in plain language
 
 | Panel question | How the implementation works |
